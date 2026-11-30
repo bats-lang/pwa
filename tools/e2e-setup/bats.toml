@@ -1,0 +1,15 @@
+[package]
+name = "e2e-setup"
+kind = "bin"
+unsafe = false
+
+[dependencies]
+"array" = ""
+"arith" = ""
+"builder" = ""
+"env" = ""
+"file" = ""
+"json" = ""
+"list" = ""
+"process" = ""
+"result" = ""

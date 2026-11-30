@@ -72,6 +72,12 @@ jobs:
           (cd tools/queue-passed && bats build --only debug --only native --repository $HOME/repository)
           tests/queue-passed/check.sh tools/queue-passed/dist/debug/queue-passed
 
+      # The tool the e2e-setup action's steps call: npm ci and Playwright's browsers retried on a
+      # dropped connection, the Playwright version and the browsers' key (bats-lang/quire#645;
+      # area: e2e-setup-tool). The action's own test is below, `e2e-setup action`
+      - name: e2e-setup tool
+        run: (cd tools/e2e-setup && bats build --only debug --only native --repository $HOME/repository)
+
       - name: Upload library to local repository
         run: bats upload --repository $HOME/repository
 
@@ -191,7 +197,7 @@ jobs:
       # the action's scripts, against a fake npm and a registry that resets
       # connections (the action's YAML runs in the step above)
       - name: e2e-setup action
-        run: tests/e2e-setup/check.sh
+        run: tests/e2e-setup/check.sh tools/e2e-setup/dist/debug/e2e-setup
 
       # fetch-pnpm.sh, which build-android.sh sources (bats-lang/pwa#158): the
       # real corepack against a mirror whose first answer comes after the

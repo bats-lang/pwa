@@ -157,11 +157,11 @@ paths:
   `registry.js`); 9 of 12 runs of quire's `android / build-android` failed on
   it. `fetch-pnpm.sh` (written beside `build-android.sh`, which sources it)
   runs pnpm once, again when the output says the network failed (the same
-  family of words as the e2e-setup action's `retry.sh`), 3 tries and a pause
+  family of words as the e2e-setup action's `e2e-setup retry`), 3 tries and a pause
   that doubles, and exits non-zero naming the URL pnpm named. Shell, since
   it is a generated script that runs in an app's checkout with no bats and
-  no pwa (`retry.sh` cannot be called from there); the avenue tried first
-  was `retry.sh`, which is a file of this repository and not of the app's.
+  no pwa (`e2e-setup retry` cannot be called from there); the avenue tried first
+  was `e2e-setup retry`, which is a file of this repository and not of the app's.
 * Pins: the wrapper's sha512 in the `corepack pnpm@12.9.1+sha512.<hex>`
   spec (corepack refuses another tarball), and the binary's sha256 for
   linux-x64, linux-arm64, darwin-x64 and darwin-arm64 (glibc); any other host
