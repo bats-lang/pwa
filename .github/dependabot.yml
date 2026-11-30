@@ -44,9 +44,14 @@ updates:
     # build-android installs with `pnpm install --frozen-lockfile`, not of
     # example/package.json (Playwright and serve): Dependabot's npm updater
     # rewrote it from that package.json and failed build-android on pwa#331
-    # (keyword: dependabot-pnpm-lock, bats-lang/pwa#332).
+    # (keyword: dependabot-pnpm-lock, bats-lang/pwa#332). Two entries because
+    # the sources disagree on the base of a path: the options reference says
+    # relative to `directory` (/example), the changelog says relative to the
+    # repository root. Each entry is harmless under the other reading: the
+    # repository root holds no pnpm-lock.yaml.
     exclude-paths:
-      - /example/pnpm-lock.yaml
+      - pnpm-lock.yaml
+      - example/pnpm-lock.yaml
     multi-ecosystem-group: dependencies
     patterns: ["*"]
     cooldown:
