@@ -1,6 +1,7 @@
 ---
 paths:
   - .github/actions/e2e-setup/**
+  - tools/e2e-setup/**
   - tests/e2e-setup/**
 ---
 
@@ -19,7 +20,7 @@ after the checkout), that does it once for every app:
   match `package.json` and never rewrites it) with `--fetch-retries=5`
   (npm's default is 2) and npm's default 10 s to 60 s backoff, and the
   whole install again, up to 3 tries with a doubling pause, when it fails
-  with a connection's error (`retry.sh`), or an index or archive cut short
+  with a connection's error (`e2e-setup retry`), or an index or archive cut short
   (sdkmanager's `ZipFile unknown archive`, and `parsing problem. XML document
   structures must start and end within the same entity`, both with exit 0 or
   a missing package after); any other failure ends at once;
@@ -32,6 +33,27 @@ after the checkout), that does it once for every app:
   version>`, so the key moves when the lock moves Playwright and never
   with the app, and then `playwright install chromium`, retried the same
   way (a hit finds the directory complete and downloads nothing).
+
+**The tool (quire#645, keyword: e2e-setup-tool).** `retry`, `npm-ci`, `browsers` and the
+Playwright version are subcommands of `tools/e2e-setup`, a bats binary (`bin`, like
+`tools/queue-passed`: pwa is where the apps' shared CI tooling lives, and a second repository
+would need its own pins, relock and publish for four commands). The action's first steps set up
+bats as the caller pins it (the setup action, by commit, as queue-passed's) and build the tool
+from the action's own commit (`bats build --only release`, incremental, the compiler and packages
+already there); every later step is one call of it. Values for CI are printed as lines on stdout and
+the step appends them (`playwright-version >> $GITHUB_OUTPUT`, `playwright-environment >>
+$GITHUB_ENV`), the way `bats clone-repository` and `record-commit` print theirs; errors go to
+stdout as `::error::` (stderr for those two, so none reaches the file). `retry LABEL PROGRAM
+ARGS...` runs the program through `env`, keeps each attempt's output in
+`$RUNNER_TEMP/e2e-setup-attempt.log` and shows it when the attempt ends (it is no longer streamed
+line by line), and retries only when the log names a download that failed (the one ERE in the
+tool; `grep -Eq`, a third-party tool used as it is): npm's and Playwright's connection errors, an
+archive or index cut short. **The Playwright minimum lives in one place**, `gen-pwa test`'s floor
+(`src/test_run.bats`, pwa#104), which every job of this action runs: the tool checks the version
+reads as one and exports it, and the input `playwright-minimum` is deprecated and ignored (removed
+a relock cycle later, keyword: input-overlap). Not carried over: `mkdir -p` of the browsers
+directory (`playwright install` and the cache restore make it). `tests/e2e-setup/check.sh <tool>`
+runs the old cases against the tool.
 
 It is CI and process, not a change to `gen-pwa test`: that command is
 documented to check the browsers and never download them (pwa#82), and
@@ -124,7 +146,7 @@ Shell for the reason the other scripts are; the avenue is the one searched in
 pwa#242 (a third-party action with the same miss, no bats before bats is built).
 
 The script is shell because a composite action's steps are shell and the
-action's other scripts already are (`retry.sh`, `npm-ci.sh`); `timeout` and
+action's other scripts already are (the tool's `retry` and `npm-ci`); `timeout` and
 `apt-get` are the tools it drives, and bats has no process to run in a runner
 before bats is built.
 
@@ -164,5 +186,5 @@ Non-bats code of ours needs the avenue it exhausted. Searched, 2026-10-26:
 
 * **An apt package cache action** (awalsh128/cache-apt-pkgs-action, its README: "a composition of actions/cache and the apt utility"): on a miss it runs apt against the same throttled mirror, has no second URL and no SHA-256 of our own, is "in maintenance mode" for v1, and its README warns of packages whose install scripts or dpkg state do not restore. It would still be an action of a third party to pin, and the miss (the 18 minute case) is the case that matters. `actions/cache` of `/var/cache/apt/archives` needs root and apt on the miss for the same reason.
 * **Playwright's own install of these fonts** (`playwright install --with-deps`, `nativeDeps.js`): it runs `apt-get install` for the whole Ubuntu 24.04 list (dozens of packages, not one 3.5 MB deb) through sudo and the same mirror, and has no cache or hash of ours; the browsers it downloads from its own CDN bundle no CJK font. `e2e-setup` runs it without `--with-deps` on purpose (pwa#82's rule that nothing installs system packages).
-* **A bats test instead of `check.sh`**: the script runs in a runner step before bats is built (a composite action's steps are shell), so what it does cannot be bats; a bats test of it would spawn the same shell script with the same stand-ins and add a build of bats to a job that has none. `check.sh` is where `retry.sh`, `npm-ci.sh` and `stall-tools.sh` are already checked, run by the `check` job.
+* **A bats test instead of `check.sh`**: the script runs in a runner step before bats is built (a composite action's steps are shell), so what it does cannot be bats; a bats test of it would spawn the same shell script with the same stand-ins and add a build of bats to a job that has none. `check.sh` is where the tool's `retry` and `npm-ci`, and `stall-tools.sh`, are already checked, run by the `check` job.
 * **The font in the repository** (3.5 MB of binary in git): rejected, a font file of third-party licence in the tree and in every clone, against a pinned hash of Ubuntu's own file.

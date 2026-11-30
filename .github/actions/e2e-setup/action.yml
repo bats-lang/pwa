@@ -18,10 +18,13 @@ inputs:
     description: The directory of package.json and package-lock.json
     default: "."
   playwright-minimum:
+    deprecationMessage: >-
+      playwright-minimum is ignored: the minimum is gen-pwa test's own floor
+      (src/test_run.bats), checked when the suite runs; the input is removed by
+      a ticket filed with the change (keyword: input-overlap)
     description: >-
-      The least Playwright version the suite may run on (major.minor, e.g.
-      1.58); the job fails, saying why, when the lock installs an older one.
-      Empty: no minimum
+      Deprecated and ignored (bats-lang/quire#645): the least Playwright
+      version is gen-pwa test's floor, so it lives in one place
     default: ""
   cache-browsers:
     description: >-
@@ -64,6 +67,17 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
 
+    # The compiler and packages as the caller pins them, and the tool of the steps below,
+    # built from this action's own commit (bats-lang/quire#645; area: e2e-setup-tool, the
+    # setup and build as queue-passed's)
+    - name: Set up bats
+      uses: bats-lang/bats/.github/actions/setup@8e978dfe7fac83726730361329c91b0e829beaad # bats 8e978df (#287)
+
+    - name: Build the e2e-setup tool
+      shell: bash
+      working-directory: ${{ github.action_path }}/../../../tools/e2e-setup
+      run: bats build --only release --repository "$HOME/repository"
+
     # Node's installation, restored into the runner's tool cache before
     # setup-node asks for it (bats-lang/pwa#300; area: node-cache, as android.yml's
     # in pwa#298). setup-node looks for node/<version>/x64 and its marker x64.complete
@@ -95,17 +109,24 @@ runs:
     - name: Install the locked packages
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: ${{ github.action_path }}/npm-ci.sh
+      run: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup npm-ci
 
     - name: Check the Playwright version
       id: version
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: ${{ github.action_path }}/playwright-version.sh
+      run: '"$TOOL" playwright-version >> "$GITHUB_OUTPUT"'
       env:
-        PLAYWRIGHT_MINIMUM: ${{ inputs.playwright-minimum }}
+        TOOL: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup
         BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         KEY_PREFIX: playwright-browsers-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Export the browsers directory
+      shell: bash
+      run: '"$TOOL" playwright-environment >> "$GITHUB_ENV"'
+      env:
+        TOOL: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup
+        BROWSERS_PATH: ${{ steps.version.outputs.browsers }}
 
     - name: Restore the browsers
       if: inputs.cache-browsers == 'true'
@@ -117,7 +138,7 @@ runs:
     - name: Install the browsers
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: ${{ github.action_path }}/browsers.sh
+      run: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup browsers
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ steps.version.outputs.browsers }}
 
