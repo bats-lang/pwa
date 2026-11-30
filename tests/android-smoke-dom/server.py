@@ -13,6 +13,10 @@
 #     set textZoom)
 #   wide: the page is wider than the window at a scale above 1
 #   outside: the text spans past the window's right edge at a scale above 1
+#   error, exception, novalue, objectvalue, noresultobject: every evaluation is answered with
+#     that DevTools outcome (pwa#335): a protocol error, an exception thrown by the page, a
+#     result with no value (type undefined; an object that has no JSON form), and a result
+#     with no result object
 # An app's probe (pwa#205) is a file whose first line is "// stand-in answer" and
 # whose other lines are the page's answer, as a string, to any mode but silent.
 # A probe whose first line is "// stand-in answer by scale" (pwa#267) has sections: a line
@@ -28,6 +32,19 @@ mode = sys.argv[2]
 scale_file = sys.argv[3] if len(sys.argv) > 3 else None
 call_log = sys.argv[4] if len(sys.argv) > 4 else None
 WINDOW = 412
+OUTCOMES = {
+    'error': {'error': {'code': -32000, 'message': 'Cannot find context with specified id'}},
+    'exception': {'result': {
+        'result': {'type': 'object', 'subtype': 'error', 'className': 'ReferenceError',
+                   'description': 'ReferenceError: pageState is not defined'},
+        'exceptionDetails': {'exceptionId': 1, 'text': 'Uncaught', 'lineNumber': 0,
+                             'exception': {'type': 'object', 'subtype': 'error',
+                                           'description': 'ReferenceError: pageState is not defined'}}}},
+    'novalue': {'result': {'result': {'type': 'undefined'}}},
+    'objectvalue': {'result': {'result': {'type': 'object', 'className': 'Window',
+                                          'description': 'Window'}}},
+    'noresultobject': {'result': {}},
+}
 
 
 def current_scale():
@@ -103,6 +120,10 @@ class Handler(socketserver.StreamRequestHandler):
         expression = call['params']['expression']
         asks_shown = 'visibilityState' in expression
         if mode == 'silent':
+            return
+        if mode in OUTCOMES:
+            answer = json.dumps(dict(OUTCOMES[mode], id=call['id'])).encode()
+            self.wfile.write(frame(1, True, answer))
             return
         if mode == 'silent-probe' and expression != 'document.documentElement.outerHTML' and not asks_shown:
             return

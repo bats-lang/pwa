@@ -213,9 +213,14 @@ staload PV = "./public_values.sats"
 #pub fn build_smoke_test_script_scaled_probes {ni:nat | ni < 256}{n:nat | n + 20600 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 20600] $B.builder(m), app_id: string ni): void
 
-(* the newest form: build_smoke_test_script_scaled_probes with the Probe lines that print the long press, each tap and the page's answer (android-smoke, pwa#313) *)
+(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_named, whose page-state script names every DevTools outcome (pwa#335); this keeps its type and its text, removed by the ticket filed with pwa#335 *)
+(* a form: build_smoke_test_script_scaled_probes with the Probe lines that print the long press, each tap and the page's answer (android-smoke, pwa#313) *)
 #pub fn build_smoke_test_script_scaled_probes_printed {ni:nat | ni < 256}{n:nat | n + 20600 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 20600] $B.builder(m), app_id: string ni): void
+
+(* the newest form: build_smoke_test_script_scaled_probes_printed with the page-state script of the evidence naming each DevTools outcome (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value; the old form raised KeyError on a reply with no value. Its text is longer, so its bound is 21800. *)
+#pub fn build_smoke_test_script_scaled_probes_named {ni:nat | ni < 256}{n:nat | n + 21800 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 21800] $B.builder(m), app_id: string ni): void
 
 (* Writes a Capacitor project in project_dir for the PWA in web_dir
    (relative to project_dir): capacitor.config.json, package.json,
@@ -988,9 +993,9 @@ fn _smoke_head_a1 {ni:nat | ni < 256}{n:nat | n + ni + 1863 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "until [ \"$(adb shell getprop sys.boot_completed | tr -d '\\r')\" = 1 ]; do sleep 2; done\n")
 in end
 
-(* the rest of the head: the broadcast queue drains, then the app is installed *)
-fn _smoke_head_a2 {n:nat | n + 4677 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 4677] $B.builder(m)): void = let
+(* the rest of the head up to the line that reads the answer, shared by the old and the named form (android-smoke) *)
+fn _smoke_head_a2_pre {n:nat | n + 3700 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 3700] $B.builder(m)): void = let
   val () = $B.bput(b, "timeout 300 adb shell am wait-for-broadcast-idle >/dev/null\n")
   val () = $B.bput(b, "adb install -r \"$APK\"\n")
   val () = $B.bput(b, "adb logcat -c\n")
@@ -1071,8 +1076,18 @@ fn _smoke_head_a2 {n:nat | n + 4677 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "        answer = json.loads(receive(sock))\n")
   val () = $B.bput(b, "        if answer.get('id') == 1:\n")
   val () = $B.bput(b, "            sock.close()\n")
+in end
+
+(* the answer read as before pwa#335: a reply with no value raises KeyError; kept byte for byte for the old published forms (deprecated, android-smoke) *)
+fn _smoke_head_a2_old_answer {n:nat | n + 140 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 140] $B.builder(m)): void = let
   val () = $B.bput(b, "            value = answer['result']['result']['value']\n")
   val () = $B.bput(b, "            return value if isinstance(value, str) else json.dumps(value)\n")
+in end
+
+(* the rest of the head after the answer is read (android-smoke) *)
+fn _smoke_head_a2_post {n:nat | n + 700 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 700] $B.builder(m)): void = let
   val () = $B.bput(b, "kept = []\n")
   val () = $B.bput(b, "for page in pages:\n")
   val () = $B.bput(b, "    if page.get('webSocketDebuggerUrl') and (not plain or page.get('type') == 'page'):\n")
@@ -1092,6 +1107,44 @@ fn _smoke_head_a2 {n:nat | n + 4677 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "  devtools_eval 'document.documentElement.outerHTML' \"$OUT/dom.html\"\n")
   val () = $B.bput(b, "}\n")
 in end
+
+(* the answer named (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value are each written as text, and nothing raises *)
+fn _smoke_head_a2_named_answer {n:nat | n + 1400 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 1400] $B.builder(m)): void = let
+  val () = $B.bput(b, "            return named(answer)\n")
+  val () = $B.bput(b, "def named(answer):\n")
+  val () = $B.bput(b, "    result = answer.get('result')\n")
+  val () = $B.bput(b, "    if not isinstance(result, dict):\n")
+  val () = $B.bput(b, "        if 'error' in answer: return 'DevTools answered with an error: ' + json.dumps(answer['error'])\n")
+  val () = $B.bput(b, "        return 'DevTools answered with no result: ' + json.dumps(answer)\n")
+  val () = $B.bput(b, "    details = result.get('exceptionDetails')\n")
+  val () = $B.bput(b, "    if details is not None:\n")
+  val () = $B.bput(b, "        thrown = details.get('exception') if isinstance(details, dict) else None\n")
+  val () = $B.bput(b, "        text = details.get('text') if isinstance(details, dict) else None\n")
+  val () = $B.bput(b, "        description = thrown.get('description') if isinstance(thrown, dict) else None\n")
+  val () = $B.bput(b, "        return 'DevTools answered with an exception: text %s, description %s' % (json.dumps(text), json.dumps(description))\n")
+  val () = $B.bput(b, "    inner = result.get('result')\n")
+  val () = $B.bput(b, "    if not isinstance(inner, dict):\n")
+  val () = $B.bput(b, "        return 'DevTools answered with no result object: ' + json.dumps(result)\n")
+  val () = $B.bput(b, "    if 'value' not in inner:\n")
+  val () = $B.bput(b, "        return 'DevTools answered with no value: type %s, description %s' % (json.dumps(inner.get('type')), json.dumps(inner.get('description')))\n")
+  val () = $B.bput(b, "    value = inner['value']\n")
+  val () = $B.bput(b, "    return value if isinstance(value, str) else json.dumps(value)\n")
+in end
+
+(* the rest of the head: the broadcast queue drains, then the app is installed *)
+fn _smoke_head_a2 {n:nat | n + 4677 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 4677] $B.builder(m)): void = let
+  val () = _smoke_head_a2_pre(b)
+  val () = _smoke_head_a2_old_answer(b)
+in _smoke_head_a2_post(b) end
+
+(* the same head with the answer named (android-smoke, pwa#335) *)
+fn _smoke_head_a2_named {n:nat | n + 5800 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 5800] $B.builder(m)): void = let
+  val () = _smoke_head_a2_pre(b)
+  val () = _smoke_head_a2_named_answer(b)
+in _smoke_head_a2_post(b) end
 
 (* shown() polling uiautomator dump: the form before pwa#201, kept byte for byte for the old
    published forms (deprecated, android-smoke, removed by bats-lang/pwa#203 and #189) *)
@@ -1634,6 +1687,18 @@ implement build_smoke_test_script_scaled_probes_printed (b, app_id) = let
   val () = _smoke_never_devtools(b)
 in _smoke_tail_b(b) end
 
+implement build_smoke_test_script_scaled_probes_named (b, app_id) = let
+  val () = _smoke_head_a1(b, app_id)
+  val () = _smoke_unlock(b)
+  val () = _smoke_head_a2_named(b)
+  val () = _smoke_shown_devtools(b)
+  val () = _smoke_head_b(b)
+  val () = _smoke_font_scale(b)
+  val () = _smoke_probes_scaled_printed(b)
+  val () = _smoke_tail_a(b)
+  val () = _smoke_never_devtools(b)
+in _smoke_tail_b(b) end
+
 (* ============================================================
    Implementations -- high-level file API
    ============================================================ *)
@@ -1794,7 +1859,7 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   val () = $B.bput(jv_b, "21.0.12+8.0.LTS\n")
   val () = _write_to(project_dir, ".java-version", jv_b)
   var st_b = $B.create()
-  val () = build_smoke_test_script_scaled_probes_printed(st_b, app_id)
+  val () = build_smoke_test_script_scaled_probes_named(st_b, app_id)
 in _write_mode(project_dir, "smoke-test.sh", st_b, 493) end
 
 implement create_android_locked (app_name, app_id, web_dir, project_dir, mime) = let
