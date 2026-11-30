@@ -40,6 +40,13 @@ updates:
       - dependency-name: bats-lang/*
   - package-ecosystem: npm
     directory: /example
+    # example/pnpm-lock.yaml is the lock of the Capacitor Android project that
+    # build-android installs with `pnpm install --frozen-lockfile`, not of
+    # example/package.json (Playwright and serve): Dependabot's npm updater
+    # rewrote it from that package.json and failed build-android on pwa#331
+    # (keyword: dependabot-pnpm-lock, bats-lang/pwa#332).
+    exclude-paths:
+      - /example/pnpm-lock.yaml
     multi-ecosystem-group: dependencies
     patterns: ["*"]
     cooldown:
