@@ -364,3 +364,14 @@ paths:
   once, a readiness that never answers true failing naming the step and scale 1.0, readiness lost
   at 2.0 only, a long press and taps at both scales at each scale's points, and a miss at 2.0 named
   with its scale and not at 1.0. Case 9 now expects its probes at both scales.
+
+* The page-state script of the smoke test (the Python of `devtools_eval()`, keyword: page-state) names
+  each DevTools outcome as text (pwa#335, from quire#1141 where it died with `KeyError: 'value'` and the
+  evidence lost the page's state): a protocol `error`, an exception with its `text` and `description`, a
+  result with no `value` with its type and description, a reply with no result object, and a value. The
+  form `build_smoke_test_script_scaled_probes_named` writes it and `create_android_locked` calls it; the
+  form before (`build_smoke_test_script_scaled_probes_printed`, which reads
+  `answer['result']['result']['value']`) is kept byte for byte beside it for one published version,
+  called by `tests/dynamic/smoke-compat`, and removed by the ticket filed with pwa#335.
+  `tests/android-smoke-dom/check.sh` (case 11) feeds the stand-in's modes `error`, `exception`,
+  `novalue`, `objectvalue` and `noresultobject`. A reply that is not a JSON object is not named.

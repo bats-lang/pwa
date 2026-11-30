@@ -17,7 +17,11 @@
    build_smoke_test_script_probes (pwa#267, removed by pwa#270), the form
    before the font scales of build_smoke_test_script_scaled_probes. After a third line of '='
    signs it prints build_smoke_test_script_scaled_probes (pwa#313), the form before the
-   Probe lines of build_smoke_test_script_scaled_probes_printed. (The form without the
+   Probe lines of build_smoke_test_script_scaled_probes_printed. After a fourth line of '='
+   signs it prints build_smoke_test_script_scaled_probes_printed (pwa#335, removed by the
+   ticket filed with it), the form before the page-state script named each DevTools outcome in
+   build_smoke_test_script_scaled_probes_named: its text still reads answer['result']['result']['value'].
+   (The form without the
    font scale step was removed by pwa#189.) *)
 fun _print {l:agz}{cap:pos}{n:nat | n <= cap}{i:nat | i <= n} .<n - i>.
   (a: !$A.arr(byte, l, cap), n: int n, i: int i): void =
@@ -49,4 +53,10 @@ implement main0 () = let
   val @(a5, n5) = $B.into_arr(b5)
   val () = println! ("==========")
   val () = _print(a5, n5, 0)
-in $A.free<byte>(a5) end
+  val () = $A.free<byte>(a5)
+  var b6 = $B.create()
+  val () = $P.build_smoke_test_script_scaled_probes_printed(b6, "dev.bats.example")
+  val @(a6, n6) = $B.into_arr(b6)
+  val () = println! ("==========")
+  val () = _print(a6, n6, 0)
+in $A.free<byte>(a6) end

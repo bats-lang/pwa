@@ -35,6 +35,11 @@
 #      scale, and a readiness that never comes fails naming the step and the scale; the long
 #      press and the taps are made at both scales 1.0 and 2.0 (the points of each scale are
 #      the probe's answer at that scale), and a miss at 2.0 is named with its scale.
+#  11. (pwa#335) the page-state script names every DevTools outcome: a text that never shows
+#      while the page answers every evaluation with a protocol error, an exception, a result
+#      with no value (undefined, an object with no JSON form) or no result object keeps the
+#      outcome as text in dom.html and in the failure line, and nothing raises (the KeyError
+#      'value' of quire run 46355271665).
 # usage: tests/android-smoke-dom/check.sh <smoke-test.sh>
 set -eu
 # the wait of shown(), two minutes in a run, seconds here
@@ -455,5 +460,21 @@ x"
 run setupsilent silent-probe screen-with-text.xml unix-with-socket "BATS PWA" quiet
 [ "$(cat "$TMP/setupsilent.status")" = 1 ] || fail "the script passed with a setup probe the page never answered" "$TMP/setupsilent.out"
 grep -q '^Setup: smoke-open.js was not answered$' "$TMP/setupsilent.out" || fail "the setup step is not named" "$TMP/setupsilent.out"
+fi
+if want outcomes; then
+# outcome <mode> <text kept>: the page answers every evaluation with the outcome of <mode>
+outcome() {
+  run "outcome-$1" "$1" screen-without-text.xml unix-with-socket "NEVER ON SCREEN"
+  [ "$(cat "$TMP/outcome-$1.status")" = 1 ] || fail "the script did not fail on a text never shown ($1)" "$TMP/outcome-$1.out"
+  if grep -Eq 'Traceback|KeyError' "$TMP/outcome-$1.out"; then fail "the page-state script raised ($1)" "$TMP/outcome-$1.out"; fi
+  grep -qxF "$2" "$TMP/outcome-$1/dom.html" || fail "dom.html does not name the outcome ($1)" "$TMP/outcome-$1/dom.html"
+  grep -qF "answered '$2'" "$TMP/outcome-$1.out" || fail "the failure line does not name the outcome ($1)" "$TMP/outcome-$1.out"
+  echo "case 11, $1: $2"
+}
+outcome error 'DevTools answered with an error: {"code": -32000, "message": "Cannot find context with specified id"}'
+outcome exception 'DevTools answered with an exception: text "Uncaught", description "ReferenceError: pageState is not defined"'
+outcome novalue 'DevTools answered with no value: type "undefined", description null'
+outcome objectvalue 'DevTools answered with no value: type "object", description "Window"'
+outcome noresultobject 'DevTools answered with no result object: {}'
 fi
 if [ -z "${SMOKE_CASE:-}" ]; then echo "OK: the page's DOM is kept when the text never shows, and the font scale reaches the page"; else echo "OK: case $SMOKE_CASE"; fi
