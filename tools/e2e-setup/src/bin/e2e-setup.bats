@@ -8,6 +8,7 @@
    e2e-setup browsers
    e2e-setup playwright-version
    e2e-setup playwright-environment
+   e2e-setup version-pins DIRECTORY
 
    retry runs PROGRAM ARGUMENT... (found on PATH, the environment inherited, in the
    current directory) at most E2E_ATTEMPTS times (default 3, 1 to 9). Each attempt's
@@ -52,6 +53,22 @@
 
    playwright-environment prints PLAYWRIGHT_BROWSERS_PATH=<the same directory> for the
    action to append to GITHUB_ENV.
+
+   version-pins DIRECTORY (bats-lang/pwa#144, keyword: version-pins) moves the version files under the
+   directory (.nvmrc, .java-version, .tool-versions; not node_modules or .git) to the newest release at
+   least 7 days old, and says each on stdout: "<path>: node <old> -> <new>", "<path>: java <old> -> <new>",
+   "(current)" or "(unpinned)". Node: the newest LTS of https://nodejs.org/dist/index.json (an array of
+   objects with version, date and lts, which is false for a release that is not an LTS), without its v
+   when the file has none. Java: the newest general-availability release of the file's feature version
+   (the digits it starts with) in Temurin's list, https://api.adoptium.net/v3/assets/feature_releases/<n>/ga
+   (an array of objects with timestamp and version_data.semver), written as that semver. The lookups are
+   run by curl (a third-party tool; bats has no HTTP client). A file with a line "# unpinned: <reason>" is
+   left alone. It refuses (1, says why, moves nothing it has not already moved) a workflow or action file
+   under .github with a literal node-version: or java-version:, a distribution: other than temurin when a
+   .java-version is there, a value that is not a version, a java line of a .tool-versions, a lookup that fails
+   or gives text that is not the shape, and a list with no release old enough. The clock is date -u; the
+   stand-ins of the tests are VERSION_PINS_TODAY (YYYY-MM-DD), VERSION_PINS_NODE_INDEX and VERSION_PINS_TEMURIN
+   (a prefix to which the feature version is added). Tests: src/version_tests.bats (bats test).
 
    Exit 0: done. 1: a failure of the work (said on stdout as ::error::). 2: the
    arguments are not usable (a usage line on stderr). The arguments may hold at most
@@ -775,6 +792,710 @@ in
 end
 
 (* ============================================================
+   version-pins (bats-lang/pwa#144, keyword: version-pins)
+   ============================================================ *)
+
+(* A file read whole: none when it cannot be opened or read, is empty, or is over 1 MiB *)
+datavtype loaded =
+  | loaded_none of ()
+  | {l:agz}{n:pos | n <= 1048576} loaded_some of ($A.arr(byte, l, n), int n)
+
+fn _load (path: $B.builder_v): loaded = let
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  val found = (case+ $F.file_open(path_borrow, 524288, $F.ReadOnly(), $F.OpenExisting(), 0) of
+    | ~$R.err(_) => loaded_none()
+    | ~$R.ok(fd) => let
+        val file_size = (case+ $F.fd_size(fd) of
+          | ~$R.ok(size) => size
+          | ~$R.err(_) => ~1): [file_size:int | ~1 <= file_size] int file_size
+        val result = (if file_size < 1 then loaded_none()
+          else if file_size > 1048576 then loaded_none()
+          else let
+            val buffer = $A.alloc<byte>(file_size)
+            val count = (case+ $F.file_read(fd, buffer, file_size) of
+              | ~$R.ok(count) => count
+              | ~$R.err(_) => ~1): [count:int] int count
+          in
+            if count = file_size then loaded_some(buffer, file_size)
+            else let val () = $A.free<byte>(buffer) in loaded_none() end
+          end): loaded
+        val () = $R.discard<int><$F.io_error>($F.file_close(fd))
+      in result end): loaded
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in found end
+
+(* The content (a builder, consumed) written to the file at the path (a builder,
+   consumed), made or emptied: whether every step passed *)
+fn _store (path: $B.builder_v, content: $B.builder_v): bool = let
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  val @(array, size) = $B.to_arr(content)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val @(left, right) = $A.borrow_split<byte>(frozen, view, size)
+  val stored = (case+ $F.file_open(path_borrow, 524288, $F.WriteOnly(), $F.CreateOrTruncate(), 420) of
+    | ~$R.err(_) => false
+    | ~$R.ok(fd) => let
+        val wrote = (if size >= 1 then (case+ $F.file_write(fd, left, size) of
+            | ~$R.err(_) => false
+            | ~$R.ok(_) => true) else true): bool
+        val closed = (case+ $F.file_close(fd) of
+          | ~$R.err(_) => false
+          | ~$R.ok(_) => true): bool
+      in wrote && closed end): bool
+  val () = $A.drop<byte>(frozen, $A.borrow_join<byte>(frozen, left, right))
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in stored end
+
+(* ---- bytes of a borrowed text ---- *)
+
+(* The byte at k, or ~1 outside the first size bytes *)
+fn _at {l:agz}{cap:pos}{size:nat | size <= cap}{k:int}
+  (view: !$A.borrow(byte, l, cap), size: int size, k: int k): int =
+  if k < 0 then ~1
+  else if k >= size then ~1
+  else byte2int0($A.read<byte>(view, k))
+
+(* Where the line at i ends (its newline), or size *)
+fun _line_end {l:agz}{size:pos}{i:nat | i <= size} .<size - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i): [e:nat | i <= e; e <= size] int e =
+  if i >= size then i
+  else if byte2int0($A.read<byte>(view, i)) = 10 then i
+  else _line_end(view, size, i + 1)
+
+(* The first index in [i, stop) that is not a space or a tab, else stop *)
+fun _skip_blanks {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size} .<stop - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop): [j:nat | i <= j; j <= stop] int j =
+  if i >= stop then i
+  else let val c = byte2int0($A.read<byte>(view, i)) in
+    if c = 32 || c = 9 then _skip_blanks(view, size, i + 1, stop) else i
+  end
+
+(* The end of the token that starts at i: the first index in [i, stop) that is a space, a tab or a
+   carriage return, else stop *)
+fun _token_end {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size} .<stop - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop): [j:nat | i <= j; j <= stop] int j =
+  if i >= stop then i
+  else let val c = byte2int0($A.read<byte>(view, i)) in
+    if c = 32 || c = 9 || c = 13 then i else _token_end(view, size, i + 1, stop)
+  end
+
+(* Whether [i, stop) starts with the literal *)
+fn _starts {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size}{literal_size:nat}
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop, literal: string literal_size): bool = let
+  fun loop {j:nat | j <= literal_size} .<literal_size - j>.
+    (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop,
+     literal: string literal_size, literal_length: int literal_size, j: int j): bool =
+    if j >= literal_length then true
+    else if i + j >= stop then false
+    else if byte2int0($A.read<byte>(view, i + j)) <> char2int0(string_get_at(literal, j)) then false
+    else loop(view, size, i, stop, literal, literal_length, j + 1)
+in loop(view, size, i, stop, literal, g1u2i(string1_length(literal)), 0) end
+
+(* Whether [i, stop) ends with the literal *)
+fn _ends {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size}{literal_size:nat}
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop, literal: string literal_size): bool = let
+  val literal_length = g1u2i(string1_length(literal))
+in
+  if stop - i < literal_length then false
+  else _starts(view, size, stop - literal_length, stop, literal)
+end
+
+(* Whether the literal is somewhere in [i, stop) *)
+fun _contains {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size}{literal_size:nat} .<stop - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop, literal: string literal_size): bool =
+  if i >= stop then false
+  else if _starts(view, size, i, stop, literal) then true
+  else _contains(view, size, i + 1, stop, literal)
+
+(* ---- dates ---- *)
+
+(* The number of the count digits at i, or ~1 when one is not a digit *)
+fun _digits {l:agz}{cap:pos}{size:nat | size <= cap}{i:nat}{count:nat} .<count>.
+  (view: !$A.borrow(byte, l, cap), size: int size, i: int i, count: int count, acc: int): int =
+  if count <= 0 then acc
+  else let val d = _digit_of(_at(view, size, i)) in
+    if d < 0 then ~1 else _digits(view, size, i + 1, count - 1, acc * 10 + d)
+  end
+
+(* The day number (days since 1970-01-01, the civil calendar's) of the date YYYY-MM-DD that
+   starts at i, or ~1 when it is not one (a year before 1970, a month or a day out of range) *)
+fn _days_at {l:agz}{cap:pos}{size:nat | size <= cap}{i:nat}
+  (view: !$A.borrow(byte, l, cap), size: int size, i: int i): int = let
+  val y = _digits(view, size, i, 4, 0)
+  val m = _digits(view, size, i + 5, 2, 0)
+  val d = _digits(view, size, i + 8, 2, 0)
+in
+  if _at(view, size, i + 4) <> 45 then ~1
+  else if _at(view, size, i + 7) <> 45 then ~1
+  else if y < 1970 then ~1
+  else if m < 1 || m > 12 then ~1
+  else if d < 1 || d > 31 then ~1
+  else let
+    val shifted = (if m <= 2 then y - 1 else y): int
+    val era = shifted / 400
+    val year_of_era = shifted - era * 400
+    val month_of_year = (if m > 2 then m - 3 else m + 9): int
+    val day_of_year = (153 * month_of_year + 2) / 5 + d - 1
+    val day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+  in era * 146097 + day_of_era - 719468 end
+end
+
+(* The day number of the date the text starts with (consumed), or ~1 *)
+fn _days_of (text: $B.builder_v): int = let
+  val @(array, size) = $B.to_arr(text)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val days = _days_at(view, size, 0)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in days end
+
+(* ---- running a lookup ---- *)
+
+(* where the answer of a program is kept: RUNNER_TEMP, else /tmp, and the name *)
+fn _answer_path (): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val is_set = _env("RUNNER_TEMP", out)
+  val () = (if ~is_set then _bput(out, "/tmp") else ())
+  val () = _bput(out, "/version-pins-answer")
+in out end
+
+(* The program with the arguments, its stdout kept in the answer file, emptied first: its
+   status, ~1 when it could not be run, ~2 when the answer file cannot be written *)
+fn _capture {program_size:nat | program_size < $B.BUILDER_CAP}
+  (program: string program_size, arguments: $L.listv($P.arg_entry)): int =
+  case+ _open_log(_answer_path(), $F.CreateOrTruncate()) of
+  | ~$R.err(_) => let
+      val _ = _exec(program, arguments, $P.dev_null(), $P.inherit())
+    in ~2 end
+  | ~$R.ok(out_fd) => _exec(program, arguments, $P.inherit_fd(out_fd), $P.inherit())
+
+fn _a {text_size:nat} (text: string text_size, rest: $L.listv($P.arg_entry)): $L.listv($P.arg_entry) =
+  $L.list_vt_cons(_argument_of(text), rest)
+
+(* The system's date, YYYY-MM-DD, as a day number: VERSION_PINS_TODAY when it is set (a stand-in
+   for the clock), else what date -u prints. ~1 when neither is a date. *)
+fn _today (): int = let
+  var given : $B.builder_v = $B.create()
+  val is_set = _env("VERSION_PINS_TODAY", given)
+  val given_days = _days_of(given)
+in
+  if is_set then given_days
+  else let
+    val status = _capture("date", _a("-u", _a("+%Y-%m-%d", $L.list_vt_nil())))
+  in
+    if status <> 0 then ~1
+    else (case+ _load(_answer_path()) of
+      | ~loaded_none() => ~1
+      | ~loaded_some(array, size) => let
+          val @(frozen, view) = $A.freeze<byte>(array)
+          val days = _days_at(view, size, 0)
+          val () = $A.drop<byte>(frozen, view)
+          val () = $A.free<byte>($A.thaw<byte>(frozen))
+        in days end)
+  end
+end
+
+(* ---- reading a lookup's JSON ---- *)
+
+(* whether the first klen bytes of key are exactly the literal *)
+fn _key_equals {l:agz}{c:pos}{klen:nat | klen <= c}{literal_size:nat}
+  (key: !$A.arr(byte, l, c), klen: int klen, literal: string literal_size): bool = let
+  fun loop {j:nat | j <= literal_size} .<literal_size - j>.
+    (key: !$A.arr(byte, l, c), klen: int klen, literal: string literal_size, literal_length: int literal_size, j: int j): bool =
+    if j >= literal_length then true
+    else if j >= klen then false
+    else if byte2int0($A.get<byte>(key, j)) <> char2int0(string_get_at(literal, j)) then false
+    else loop(key, klen, literal, literal_length, j + 1)
+  val literal_length = g1u2i(string1_length(literal))
+in klen = literal_length && loop(key, klen, literal, literal_length, 0) end
+
+(* the first dlen bytes of text appended to out *)
+fun _put_array {l:agz}{c:pos}{dlen:nat | dlen <= c}{i:nat | i <= dlen} .<dlen - i>.
+  (text: !$A.arr(byte, l, c), dlen: int dlen, i: int i, out: !$B.builder_v >> $B.builder_v): void =
+  if i >= dlen then ()
+  else let
+    val () = _put(out, byte2int0($A.get<byte>(text, i)))
+  in _put_array(text, dlen, i + 1, out) end
+
+(* The member k1 of the object (or, when nested, its member k2 when that is an object) as text
+   appended to out: 1 for a string, 2 for a value that is not a string (or, when nested, a
+   member that is not an object), 0 for none *)
+fun _find {sz:nat}{n1,n2:nat} .<sz>.
+  (entries: !$J.json_entries(sz), k1: string n1, k2: string n2, nested: bool,
+   out: !$B.builder_v >> $B.builder_v): int =
+  case+ entries of
+  | $J.json_entries_nil() => 0
+  | $J.json_entries_cons(key, key_length, value, rest) =>
+    if _key_equals(key, key_length, k1) then _found(value, k2, nested, out)
+    else _find(rest, k1, k2, nested, out)
+
+and _found {sz:nat}{n2:nat} .<sz>.
+  (value: !$J.json(sz), k2: string n2, nested: bool, out: !$B.builder_v >> $B.builder_v): int =
+  case+ value of
+  | $J.json_str(text, length) =>
+      if nested then 2
+      else let val () = _put_array(text, length, 0, out) in 1 end
+  | $J.json_obj(inner) => if nested then _find(inner, k2, "", false, out) else 2
+  | _ => 2
+
+(* A release of Node's index qualifies when its lts is a string (an LTS line, the index says false
+   otherwise) and its date is on or before cutoff; its version is then appended to out *)
+fn _node_release {sz:nat} (entries: !$J.json_entries(sz), cutoff: int, out: !$B.builder_v >> $B.builder_v): bool = let
+  var lts : $B.builder_v = $B.create()
+  val has_lts = _find(entries, "lts", "", false, lts)
+  val () = $B.builder_free(lts)
+  var date : $B.builder_v = $B.create()
+  val has_date = _find(entries, "date", "", false, date)
+  val days = _days_of(date)
+in
+  if has_lts = 1 && has_date = 1 && days >= 0 && days <= cutoff then _find(entries, "version", "", false, out) = 1
+  else false
+end
+
+(* A release of Temurin's list qualifies when its timestamp is a date on or before cutoff; the
+   semver of its version_data is then appended to out *)
+fn _java_release {sz:nat} (entries: !$J.json_entries(sz), cutoff: int, out: !$B.builder_v >> $B.builder_v): bool = let
+  var date : $B.builder_v = $B.create()
+  val has_date = _find(entries, "timestamp", "", false, date)
+  val days = _days_of(date)
+in
+  if has_date = 1 && days >= 0 && days <= cutoff then _find(entries, "version_data", "semver", true, out) = 1
+  else false
+end
+
+(* The first element of the list that qualifies (mode 0: a Node release, 1: a Temurin one);
+   its text is appended to out *)
+fun _pick {sz:nat} .<sz>.
+  (items: $J.json_list(sz), mode: int, cutoff: int, out: !$B.builder_v >> $B.builder_v): bool =
+  case+ items of
+  | ~$J.json_list_nil() => false
+  | ~$J.json_list_cons(value, rest) => let
+      val qualifies = (case+ value of
+        | $J.json_obj(entries) => (if mode = 0 then _node_release(entries, cutoff, out)
+            else _java_release(entries, cutoff, out))
+        | _ => false): bool
+      val () = $J.json_free(value)
+    in
+      if qualifies then let val () = $J.json_list_free(rest) in true end
+      else _pick(rest, mode, cutoff, out)
+    end
+
+(* The URL of Node's index: VERSION_PINS_NODE_INDEX (a stand-in), else nodejs.org's *)
+fn _node_url (): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val given = _env("VERSION_PINS_NODE_INDEX", out)
+  val () = (if given then () else _bput(out, "https://nodejs.org/dist/index.json"))
+in out end
+
+(* The URL of Temurin's general-availability releases of one feature version, newest first:
+   VERSION_PINS_TEMURIN and the number (a stand-in: a directory of files named by the number),
+   else the Adoptium API's *)
+fn _java_url {major:nat} (major: int major): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val given = _env("VERSION_PINS_TEMURIN", out)
+  val () = (if given then () else _bput(out, "https://api.adoptium.net/v3/assets/feature_releases/"))
+  val () = _put_int(out, major)
+  val () = (if given then ()
+    else _bput(out, "/ga?architecture=x64&image_type=jdk&os=linux&vendor=eclipse&page_size=20&sort_order=DESC&sort_method=DATE"))
+in out end
+
+(* The version a lookup gives: curl fetches the URL (a failure, an empty answer, text that is not
+   JSON of the shape and a list with no release old enough are each said and give an empty text).
+   mode 0: Node's index, 1: Temurin's list. *)
+fn _lookup {major:nat} (mode: int, major: int major, cutoff: int, out: !$B.builder_v >> $B.builder_v): void = let
+  val url = (if mode = 0 then _node_url() else _java_url(major)): $B.builder_v
+  val status = _capture("curl", _a("--fail", _a("--silent", _a("--show-error", _a("--location",
+    _a("--max-time", _a("60", $L.list_vt_cons(_argument(url), $L.list_vt_nil()))))))))
+  val shown = (if mode = 0 then _node_url() else _java_url(major)): $B.builder_v
+  fn fail (shown: $B.builder_v, reason: $B.builder_v): void = let
+    var message : $B.builder_v = $B.create()
+    val () = _bput(message, "version-pins: the lookup at ")
+    val () = _append(message, shown)
+    val () = _bput(message, " ")
+    val () = _append(message, reason)
+    val () = _put(message, 10)
+  in _emit(message, true) end
+in
+  if status <> 0 then fail(shown, _builder_of("failed (curl did not answer, or answered an error)"))
+  else (case+ _load(_answer_path()) of
+    | ~loaded_none() => fail(shown, _builder_of("gave no answer, or one over 1 MiB"))
+    | ~loaded_some(array, size) => let
+        val @(frozen, view) = $A.freeze<byte>(array)
+        val found = (case+ $J.parse_text(view, size) of
+          | ~$R.err(error) => let
+              val _ = $J.parse_error_pos(error)
+              val () = fail(shown, _builder_of("gave text that is not JSON"))
+            in false end
+          | ~$R.ok(root) => (case+ root of
+            | ~$J.json_arr(items) => let
+                val picked = _pick(items, mode, cutoff, out)
+                val () = (if picked then $B.builder_free(shown)
+                  else fail(shown, _builder_of("has no release at least 7 days old")))
+              in picked end
+            | ~$J.json_null() => let val () = fail(shown, _builder_of("did not give a list")) in false end
+            | ~$J.json_bool(_) => let val () = fail(shown, _builder_of("did not give a list")) in false end
+            | ~$J.json_num(number, _, parsed) => let
+                val () = $R.option_discard<int>(parsed)
+                val () = $A.free<byte>(number)
+                val () = fail(shown, _builder_of("did not give a list"))
+              in false end
+            | ~$J.json_str(text, _) => let
+                val () = $A.free<byte>(text)
+                val () = fail(shown, _builder_of("did not give a list"))
+              in false end
+            | ~$J.json_obj(entries) => let
+                val () = $J.json_entries_free(entries)
+                val () = fail(shown, _builder_of("did not give a list"))
+              in false end)): bool
+        val () = $A.drop<byte>(frozen, view)
+        val () = $A.free<byte>($A.thaw<byte>(frozen))
+      in () end)
+end
+
+(* ---- the version files ---- *)
+
+(* The value after a key of k bytes at p in the line [p, e): its token [s, t) (empty at e when the line is
+   shorter) *)
+fn _after_key {l:agz}{size:pos}{p,e:nat | p <= e; e <= size}{k:nat}
+  (view: !$A.borrow(byte, l, size), size: int size, p: int p, e: int e, k: int k)
+  : [s,t:nat | s <= t; t <= e] @(int s, int t) =
+  if p + k <= e then let
+    val s = _skip_blanks(view, size, p + k, e)
+    val t = _token_end(view, size, s, e)
+  in @(s, t) end
+  else @(e, e)
+
+(* Whether some line is a "# unpinned: <reason>" line: the file is left alone *)
+fun _unpinned {l:agz}{size:pos}{i:nat | i <= size} .<size - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i): bool =
+  if i >= size then false
+  else let
+    val e = _line_end(view, size, i)
+    val p = _skip_blanks(view, size, i, e)
+  in
+    if _starts(view, size, p, e, "# unpinned:") then true
+    else if e >= size then false
+    else _unpinned(view, size, e + 1)
+  end
+
+(* The value a file holds, [s, e), and how the search ended (code 0: found, 2: none, 3: a java
+   line of a .tool-versions). kind 0: the first line that is not blank or a comment, its token
+   (.nvmrc, .java-version); kind 1: the value of the first nodejs or node line (.tool-versions). *)
+fun _value_in {l:agz}{size:pos}{i:nat | i <= size} .<size - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, kind: int)
+  : [s,e:nat | s <= e; e <= size] @(int, int s, int e) = let
+  val e = _line_end(view, size, i)
+  val p = _skip_blanks(view, size, i, e)
+in
+  if p >= e then (if e >= size then @(2, 0, 0) else _value_in(view, size, e + 1, kind))
+  else if kind = 0 then
+    (if byte2int0($A.read<byte>(view, p)) = 35 then (if e >= size then @(2, 0, 0) else _value_in(view, size, e + 1, kind))
+     else let val te = _token_end(view, size, p, e) in @(0, p, te) end)
+  else if _starts(view, size, p, e, "nodejs ") then let
+    val @(vs, ve) = _after_key(view, size, p, e, 7)
+  in @(0, vs, ve) end
+  else if _starts(view, size, p, e, "node ") then let
+    val @(vs, ve) = _after_key(view, size, p, e, 5)
+  in @(0, vs, ve) end
+  else if _starts(view, size, p, e, "java ") then @(3, 0, 0)
+  else (if e >= size then @(2, 0, 0) else _value_in(view, size, e + 1, kind))
+end
+
+(* Whether [i, stop) is made of digits and dots, and (for java) letters and + - _ *)
+fun _version_run {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size} .<stop - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop, java: bool): bool =
+  if i >= stop then true
+  else let
+    val c = byte2int0($A.read<byte>(view, i))
+    val fine = ((c >= 48 && c <= 57) || c = 46
+      || (java && ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c = 43 || c = 45 || c = 95))): bool
+  in if fine then _version_run(view, size, i + 1, stop, java) else false end
+
+(* Whether [vs, ve) is a version this tool moves: an optional v, a digit, then _version_run *)
+fn _version_ok {l:agz}{size:pos}{vs,ve:nat | vs <= ve; ve <= size}
+  (view: !$A.borrow(byte, l, size), size: int size, vs: int vs, ve: int ve, java: bool): bool =
+  if vs >= ve then false
+  else let
+    val start = (if byte2int0($A.read<byte>(view, vs)) = 118 then vs + 1 else vs): [s:nat | vs <= s; s <= vs + 1] int s
+  in
+    if start >= ve then false
+    else if _digit_of(byte2int0($A.read<byte>(view, start))) < 0 then false
+    else _version_run(view, size, start, ve, java)
+  end
+
+(* The number the digits of [i, stop) start with (at most 6 digits are read) *)
+fun _leading_number {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size}{acc:nat} .<stop - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, stop: int stop, acc: int acc): [r:nat] int r =
+  if i >= stop then acc
+  else if acc > 99999 then acc
+  else let val d = _digit_of(byte2int0($A.read<byte>(view, i))) in
+    if d < 0 then acc else _leading_number(view, size, i + 1, stop, acc * 10 + d)
+  end
+
+(* Whether [vs, ve) of the first view holds the same bytes as the first nsize of the second *)
+fn _same_value {l1,l2:agz}{c1,c2:pos}{s1:nat | s1 <= c1}{vs,ve:nat | vs <= ve; ve <= s1}{nsize:nat | nsize <= c2}
+  (old: !$A.borrow(byte, l1, c1), s1: int s1, vs: int vs, ve: int ve,
+   new: !$A.borrow(byte, l2, c2), nsize: int nsize): bool = let
+  fun loop {i:nat | i <= nsize} .<nsize - i>.
+    (old: !$A.borrow(byte, l1, c1), s1: int s1, vs: int vs,
+     new: !$A.borrow(byte, l2, c2), nsize: int nsize, i: int i): bool =
+    if i >= nsize then true
+    else if _at(old, s1, vs + i) <> byte2int0($A.read<byte>(new, i)) then false
+    else loop(old, s1, vs, new, nsize, i + 1)
+in ve - vs = nsize && loop(old, s1, vs, new, nsize, 0) end
+
+(* The text without a leading v, as a builder; the text consumed *)
+fn _without_v (text: $B.builder_v, strip: bool): $B.builder_v = let
+  val @(array, size) = $B.to_arr(text)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val start = (if strip && size >= 1 && byte2int0($A.read<byte>(view, 0)) = 118 then 1 else 0): [s:nat | s <= 1] int s
+  var out : $B.builder_v = $B.create()
+  val () = (if start <= size then _put_range(view, start, size, 524288, out) else ())
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in out end
+
+(* An error line on stderr: head, the range of the list (a path), then tail; the range's bytes
+   are the path of a file found *)
+fn _path_error {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{tail_size:nat}
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, tail: string tail_size): void = let
+  var message : $B.builder_v = $B.create()
+  val () = _bput(message, "version-pins: ")
+  val () = _put_range(list, ls, le, size, message)
+  val () = _bput(message, ": ")
+  val () = _bput(message, tail)
+  val () = _put(message, 10)
+in _emit(message, true) end
+
+(* The line "<path>: <node or java> <old> -> <new>" (moved), or "<path>: <node or java> <old> (current)", to stdout *)
+fn _report {l,l2,l3:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{n:pos}{vs,ve:nat | vs <= ve; ve <= n}{nsize:nat | nsize <= 524288}
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, java: bool,
+   old: !$A.borrow(byte, l2, n), n: int n, vs: int vs, ve: int ve,
+   new: !$A.borrow(byte, l3, 524288), nsize: int nsize, moved: bool): void = let
+  var line : $B.builder_v = $B.create()
+  val () = _put_range(list, ls, le, size, line)
+  val () = _bput(line, (if java then ": java " else ": node "))
+  val () = _put_range(old, vs, ve, n, line)
+  val () = (if moved then let
+      val () = _bput(line, " -> ")
+    in _put_range(new, 0, nsize, 524288, line) end
+    else _bput(line, " (current)"))
+  val () = _put(line, 10)
+in _out(line) end
+
+(* The line "<path>: (unpinned)" to stdout *)
+fn _report_unpinned {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le): void = let
+  var line : $B.builder_v = $B.create()
+  val () = _put_range(list, ls, le, size, line)
+  val () = _bput(line, ": (unpinned)\n")
+in _out(line) end
+
+(* Moves the version file at [ls, le) of the list (kind 0: .nvmrc, 1: .java-version, 2:
+   .tool-versions): 0 when it was moved or is current or unpinned, 1 when it could not be, said on
+   stderr. A line "<path>: <what> <old> -> <new>" (or "(current)", "(unpinned)") goes to stdout. *)
+fn _move_file {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, kind: int, cutoff: int): int = let
+  var path : $B.builder_v = $B.create()
+  val () = _put_range(list, ls, le, size, path)
+in
+  case+ _load(path) of
+  | ~loaded_none() => let
+      val () = _path_error(list, size, ls, le, "cannot be read (it is empty, over 1 MiB or not readable)")
+    in 1 end
+  | ~loaded_some(array, n) => let
+      val @(frozen, view) = $A.freeze<byte>(array)
+      val status = (if _unpinned(view, n, 0) then let
+          val () = _report_unpinned(list, size, ls, le)
+        in 0 end
+        else let
+          val @(code, vs, ve) = _value_in(view, n, 0, (if kind = 2 then 1 else 0))
+        in
+          if code = 3 then let
+            val () = _path_error(list, size, ls, le, "has a java line, whose form in .tool-versions is not known to this tool")
+          in 1 end
+          else if code <> 0 then let
+            val () = _path_error(list, size, ls, le, "holds no version")
+          in 1 end
+          else if ~_version_ok(view, n, vs, ve, kind = 1) then let
+            val () = _path_error(list, size, ls, le, "holds a value that is not a version (digits and dots, with a v for node), so it is not moved; mark the file with a line '# unpinned: <reason>' to leave it")
+          in 1 end
+          else let
+            val has_v = (_at(view, n, vs) = 118): bool
+            var asked : $B.builder_v = $B.create()
+            val () = (if kind = 1 then _lookup(1, _leading_number(view, n, vs, ve, 0), cutoff, asked)
+              else _lookup(0, 0, cutoff, asked))
+            val looked = _without_v(asked, kind <> 1)
+            var full : $B.builder_v = $B.create()
+            val () = (if has_v && kind <> 1 then _put(full, 118) else ())
+            val () = _append(full, looked)
+            val @(narray, nsize) = $B.to_arr(full)
+            val @(nfrozen, nview) = $A.freeze<byte>(narray)
+            val moved = (if nsize < 1 then let
+                val () = _path_error(list, size, ls, le, "was not moved: the lookup gave no version")
+              in 1 end
+              else if _same_value(view, n, vs, ve, nview, nsize) then let
+                val () = _report(list, size, ls, le, kind = 1, view, n, vs, ve, nview, nsize, false)
+              in 0 end
+              else let
+                var content : $B.builder_v = $B.create()
+                val () = _put_range(view, 0, vs, n, content)
+                val () = _put_range(nview, 0, nsize, 524288, content)
+                val () = _put_range(view, ve, n, n, content)
+                var again : $B.builder_v = $B.create()
+                val () = _put_range(list, ls, le, size, again)
+              in
+                if _store(again, content) then let
+                  val () = _report(list, size, ls, le, kind = 1, view, n, vs, ve, nview, nsize, true)
+                in 0 end
+                else let
+                  val () = _path_error(list, size, ls, le, "cannot be written")
+                in 1 end
+              end): int
+            val () = $A.drop<byte>(nfrozen, nview)
+            val () = $A.free<byte>($A.thaw<byte>(nfrozen))
+          in moved end
+        end): int
+      val () = $A.drop<byte>(frozen, view)
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in status end
+end
+
+(* ---- the workflows ---- *)
+
+(* Whether the value after the key at p is a literal: not empty, not a comment, not an expression *)
+fn _scan_literal {l:agz}{size:pos}{p,e:nat | p <= e; e <= size}
+  (view: !$A.borrow(byte, l, size), size: int size, p: int p, e: int e): bool = let
+  val @(s, t) = _after_key(view, size, p, e, 13)
+in
+  if s >= t then false
+  else if byte2int0($A.read<byte>(view, s)) = 35 then false
+  else ~_contains(view, size, s, e, "${{")
+end
+
+(* The start of the key of a line [q, e): after a list item's dash and blanks when it has one *)
+fn _after_dash {l:agz}{size:pos}{q,e:nat | q <= e; e <= size}
+  (view: !$A.borrow(byte, l, size), size: int size, q: int q, e: int e): [p:nat | q <= p; p <= e] int p =
+  if q + 2 <= e then
+    (if byte2int0($A.read<byte>(view, q)) = 45 && byte2int0($A.read<byte>(view, q + 1)) = 32
+     then _skip_blanks(view, size, q + 2, e) else q)
+  else q
+
+(* The first line of a workflow that holds a literal Node or Java version (a node-version: or a
+   java-version: with a value that is not an expression), or, when a java-version file is there,
+   a distribution: that is not temurin (the only one whose releases are looked up). code 0:
+   none; 1: a literal; 2: another distribution; the line is [a, b). *)
+fun _scan {l:agz}{size:pos}{i:nat | i <= size} .<size - i>.
+  (view: !$A.borrow(byte, l, size), size: int size, i: int i, java: bool)
+  : [a,b:nat | a <= b; b <= size] @(int, int a, int b) = let
+  val e = _line_end(view, size, i)
+  val q = _skip_blanks(view, size, i, e)
+  val p = _after_dash(view, size, q, e)
+  val keyed = (_starts(view, size, p, e, "node-version:") || _starts(view, size, p, e, "java-version:")): bool
+  val other = (if java && _starts(view, size, p, e, "distribution:") then let
+      val @(s, t) = _after_key(view, size, p, e, 13)
+    in ~(_starts(view, size, s, t, "temurin") && t - s = 7)
+       && ~(_starts(view, size, s, t, "'temurin'") && t - s = 9)
+       && ~(_starts(view, size, s, t, "\"temurin\"") && t - s = 9) end
+    else false): bool
+in
+  if keyed && _scan_literal(view, size, p, e) then @(1, i, e)
+  else if other then @(2, i, e)
+  else if e >= size then @(0, 0, 0)
+  else _scan(view, size, e + 1, java)
+end
+
+(* Checks the workflow at [ls, le) of the list: 0 when it holds no literal, else 1 (said) *)
+fn _check_workflow {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, java: bool): int = let
+  var path : $B.builder_v = $B.create()
+  val () = _put_range(list, ls, le, size, path)
+in
+  case+ _load(path) of
+  | ~loaded_none() => let
+      val () = _path_error(list, size, ls, le, "cannot be read (it is empty, over 1 MiB or not readable)")
+    in 1 end
+  | ~loaded_some(array, n) => let
+      val @(frozen, view) = $A.freeze<byte>(array)
+      val @(code, a, b) = _scan(view, n, 0, java)
+      val () = (if code = 0 then ()
+        else let
+          var message : $B.builder_v = $B.create()
+          val () = _bput(message, "version-pins: ")
+          val () = _put_range(list, ls, le, size, message)
+          val () = (if code = 1 then _bput(message, ": a literal version, which belongs in a version file read by node-version-file or java-version-file: ")
+            else _bput(message, ": a distribution that is not temurin, whose releases are the ones looked up: "))
+          val () = _put_range(view, a, b, n, message)
+          val () = _put(message, 10)
+        in _emit(message, true) end)
+      val () = $A.drop<byte>(frozen, view)
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in (if code = 0 then 0 else 1) end
+end
+
+(* ---- the files of a repository ---- *)
+
+(* The lines of the list of files from i on: mode 0 checks each workflow, mode 1 moves each version
+   file; the first failure ends it *)
+fun _each {l:agz}{size:pos}{i:nat | i <= size} .<size - i>.
+  (list: !$A.borrow(byte, l, size), size: int size, i: int i, mode: int, cutoff: int, java: bool): int = let
+  val e = _line_end(list, size, i)
+  val status = (if e <= i then 0
+    else if mode = 0 then
+      (if _ends(list, size, i, e, ".yml") || _ends(list, size, i, e, ".yaml") then _check_workflow(list, size, i, e, java) else 0)
+    else if _ends(list, size, i, e, "/.nvmrc") then _move_file(list, size, i, e, 0, cutoff)
+    else if _ends(list, size, i, e, "/.java-version") then _move_file(list, size, i, e, 1, cutoff)
+    else if _ends(list, size, i, e, "/.tool-versions") then _move_file(list, size, i, e, 2, cutoff)
+    else 0): int
+in
+  if status <> 0 then status
+  else if e >= size then 0
+  else _each(list, size, e + 1, mode, cutoff, java)
+end
+
+(* version-pins DIRECTORY: moves the version files under the directory; 0 when every one is moved
+   or current, 1 when something failed (said on stderr) *)
+fn _version_pins {l:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}
+  (bytes: !$A.borrow(byte, l, 4096), start: int start, stop: int stop): int = let
+  val today = _today()
+in
+  if today < 0 then let
+    val () = _say_text("version-pins: cannot read today's date (date -u +%Y-%m-%d, or VERSION_PINS_TODAY as YYYY-MM-DD)\n")
+  in 1 end
+  else let
+    val status = _capture("find",
+      $L.list_vt_cons(_argument(_range_text(bytes, start, stop)),
+      _a("(", _a("-name", _a("node_modules", _a("-o", _a("-name", _a(".git", _a(")", _a("-prune", _a("-o", _a("-type", _a("f", _a("(", _a("-name", _a(".nvmrc", _a("-o", _a("-name", _a(".java-version", _a("-o", _a("-name", _a(".tool-versions", _a("-o", _a("-path", _a("*/.github/*.yml", _a("-o", _a("-path", _a("*/.github/*.yaml", _a(")", _a("-print", $L.list_vt_nil()))))))))))))))))))))))))))))))
+  in
+    if status <> 0 then let
+      var message : $B.builder_v = $B.create()
+      val () = _bput(message, "version-pins: cannot list the files under ")
+      val () = _append(message, _range_text(bytes, start, stop))
+      val () = _put(message, 10)
+      val () = _emit(message, true)
+    in 1 end
+    else (case+ _load(_answer_path()) of
+      | ~loaded_none() => let
+          val () = _say_text("version-pins: no version file and no workflow found\n")
+        in 0 end
+      | ~loaded_some(array, n) => let
+          val @(frozen, view) = $A.freeze<byte>(array)
+          val java = _contains(view, n, 0, n, "/.java-version")
+          val checked = _each(view, n, 0, 0, today - 7, java)
+          val moved = (if checked = 0 then _each(view, n, 0, 1, today - 7, java) else checked): int
+          val () = $A.drop<byte>(frozen, view)
+          val () = $A.free<byte>($A.thaw<byte>(frozen))
+        in moved end)
+  end
+end
+
+(* ============================================================
    The command
    ============================================================ *)
 
@@ -800,8 +1521,10 @@ implement main0 () = let
     else if _is(view, command_start, command_stop, "browsers") && no_more then _browsers(view, size)
     else if _is(view, command_start, command_stop, "playwright-version") && no_more then _playwright_version()
     else if _is(view, command_start, command_stop, "playwright-environment") && no_more then _playwright_environment()
+    else if _is(view, command_start, command_stop, "version-pins") && label_stop > label_start && program_start >= size
+      then _version_pins(view, label_start, label_stop)
     else let
-      val () = _say_text("usage: e2e-setup retry LABEL PROGRAM [ARGUMENT...] | npm-ci | browsers | playwright-version | playwright-environment\n")
+      val () = _say_text("usage: e2e-setup retry LABEL PROGRAM [ARGUMENT...] | npm-ci | browsers | playwright-version | playwright-environment | version-pins DIRECTORY\n")
     in 2 end): int
   val () = $A.drop<byte>(frozen, view)
   val () = $A.free<byte>($A.thaw<byte>(frozen))
