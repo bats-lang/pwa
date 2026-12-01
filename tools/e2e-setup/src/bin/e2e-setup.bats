@@ -8,6 +8,7 @@
    e2e-setup browsers
    e2e-setup playwright-version
    e2e-setup playwright-environment
+   e2e-setup asan
 
    retry runs PROGRAM ARGUMENT... (found on PATH, the environment inherited, in the
    current directory) at most E2E_ATTEMPTS times (default 3, 1 to 9). Each attempt's
@@ -52,6 +53,16 @@
 
    playwright-environment prints PLAYWRIGHT_BROWSERS_PATH=<the same directory> for the
    action to append to GITHUB_ENV.
+
+   asan installs Chromium's public AddressSanitizer build (bats-lang/pwa#236, piece 5 of
+   pwa#132) from ASAN_URL into the directory ASAN_DIR, for an app that runs its first screen
+   under it. The zip is downloaded by curl (retry "AddressSanitizer download": a connection
+   that dropped or a body cut short is tried again), its SHA-256 (sha256sum) must be
+   ASAN_SHA256 or the file is refused, said, and left unpacked, and only the files the
+   browser needs are unzipped into ASAN_DIR (unzip), the zip removed (rm), and libpci3
+   installed by apt-get (sudo, retried the same way). On success it prints, for the action
+   to append to GITHUB_OUTPUT, the line browser=<ASAN_DIR>/chrome. The three variables are
+   all required. Not here: freeing the runner's disk, which is the app's to judge (quire#1049).
 
    Exit 0: done. 1: a failure of the work (said on stdout as ::error::). 2: the
    arguments are not usable (a usage line on stderr). The arguments may hold at most
@@ -385,8 +396,9 @@ in out end
    ============================================================ *)
 
 (* The ERE of a download that failed: npm's and Playwright's words for a connection that
-   dropped, sdkmanager's for an archive or an index cut short *)
-#define NETWORK_PATTERN "code (ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH|FETCH_ERROR|E429|E50[0-9])|network (read|timeout|socket)|socket hang up|Download failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ZipFile unknown archive|parsing problem|XML document structures must start and end within the same entity"
+   dropped, curl's numbers for a connection that failed or a body cut short, apt's for a
+   package it could not fetch, sdkmanager's for an archive or an index cut short *)
+#define NETWORK_PATTERN "code (ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH|FETCH_ERROR|E429|E50[0-9])|network (read|timeout|socket)|socket hang up|Download failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|curl: \\((7|18|28|35|52|55|56)\\)|Failed to fetch|ZipFile unknown archive|parsing problem|XML document structures must start and end within the same entity"
 
 (* "N" as an argument: --name=N *)
 fn _number_argument {head_size:nat}{high:nat}
@@ -396,8 +408,21 @@ fn _number_argument {head_size:nat}{high:nat}
   val () = _put_int(out, number)
 in _argument(out) end
 
+(* The value of an environment variable, empty when it is not set, as one argument *)
+fn _asan_value {name_size:pos | name_size < 1048576} (name: string name_size): $P.arg_entry = let
+  var text : $B.builder_v = $B.create()
+  val _ = _env(name, text)
+in _argument(text) end
+
+(* ASAN_DIR and ".zip": where the download is kept *)
+fn _asan_zip (): $P.arg_entry = let
+  var zip : $B.builder_v = $B.create()
+  val _ = _env("ASAN_DIR", zip)
+  val () = _bput(zip, ".zip")
+in _argument(zip) end
+
 (* The program and arguments of the command (kind 0: the arguments from start on; 1: npm
-   ci; 2: playwright install), for env *)
+   ci; 2: playwright install; 3 to 7: the steps of asan), for env *)
 fn _command {l:agz}{size:nat | size <= 4096}{start:nat | start <= size}
   (kind: int, bytes: !$A.borrow(byte, l, 4096), size: int size, start: int start): $L.listv($P.arg_entry) =
   if kind = 1 then let
@@ -414,6 +439,30 @@ fn _command {l:agz}{size:nat | size <= 4096}{start:nat | start <= size}
   else if kind = 2 then
     $L.list_vt_cons(_argument_of("node_modules/.bin/playwright"),
       _arguments2(_argument_of("install"), _argument_of("chromium")))
+  else if kind = 3 then
+    $L.list_vt_cons(_argument_of("curl"), $L.list_vt_cons(_argument_of("-fsSL"),
+    $L.list_vt_cons(_argument_of("--connect-timeout"), $L.list_vt_cons(_argument_of("30"),
+    $L.list_vt_cons(_argument_of("--max-time"), $L.list_vt_cons(_argument_of("600"),
+    $L.list_vt_cons(_argument_of("-o"), _arguments2(_asan_zip(), _asan_value("ASAN_URL")))))))))
+  else if kind = 4 then
+    $L.list_vt_cons(_argument_of("sha256sum"), $L.list_vt_cons(_asan_zip(), $L.list_vt_nil()))
+  else if kind = 5 then
+    $L.list_vt_cons(_argument_of("unzip"), $L.list_vt_cons(_argument_of("-q"),
+    $L.list_vt_cons(_asan_zip(), $L.list_vt_cons(_argument_of("-d"), $L.list_vt_cons(_asan_value("ASAN_DIR"),
+    $L.list_vt_cons(_argument_of("chrome"), $L.list_vt_cons(_argument_of("*.pak"),
+    $L.list_vt_cons(_argument_of("icudtl.dat"), $L.list_vt_cons(_argument_of("*.bin"),
+    $L.list_vt_cons(_argument_of("*.so"), $L.list_vt_cons(_argument_of("libvulkan.so.1"),
+    $L.list_vt_cons(_argument_of("locales/*"), $L.list_vt_cons(_argument_of("chrome_crashpad_handler"),
+      $L.list_vt_cons(_argument_of("vk_swiftshader_icd.json"), $L.list_vt_nil()))))))))))))))
+  else if kind = 6 then
+    $L.list_vt_cons(_argument_of("rm"), _arguments2(_argument_of("-f"), _asan_zip()))
+  else if kind = 7 then
+    $L.list_vt_cons(_argument_of("sudo"), $L.list_vt_cons(_argument_of("apt-get"),
+    $L.list_vt_cons(_argument_of("install"), $L.list_vt_cons(_argument_of("-y"),
+    $L.list_vt_cons(_argument_of("-q"), $L.list_vt_cons(_argument_of("-o"),
+    $L.list_vt_cons(_argument_of("Acquire::Retries=3"), $L.list_vt_cons(_argument_of("-o"),
+    $L.list_vt_cons(_argument_of("Acquire::http::Timeout=30"), $L.list_vt_cons(_argument_of("-o"),
+      _arguments2(_argument_of("Acquire::https::Timeout=30"), _argument_of("libpci3"))))))))))))
   else _rest(bytes, size, start)
 
 (* The label (kind 0: the arguments' bytes [start, stop)) *)
@@ -421,6 +470,8 @@ fn _label {l:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}
   (kind: int, bytes: !$A.borrow(byte, l, 4096), start: int start, stop: int stop): $B.builder_v =
   if kind = 1 then _builder_of("npm ci")
   else if kind = 2 then _builder_of("playwright install")
+  else if kind = 3 then _builder_of("AddressSanitizer download")
+  else if kind = 7 then _builder_of("apt-get install libpci3")
   else _range_text(bytes, start, stop)
 
 (* One attempt: its status, ~1 when the command could not be run, ~2 when the log cannot
@@ -775,6 +826,86 @@ in
 end
 
 (* ============================================================
+   asan
+   ============================================================ *)
+
+(* One run of the command of kind, its output shown: its status *)
+fn _once {l:agz}{size:nat | size <= 4096}
+  (kind: int, bytes: !$A.borrow(byte, l, 4096), size: int size): int = let
+  val status = _attempt(kind, bytes, size, size)
+  val () = (if status = ~2 then _out_text("::error::could not write the log of an attempt\n") else _show_log())
+in (if status = ~2 then 1 else status) end
+
+(* Whether the sha256sum line in the log is ASAN_SHA256 and two spaces and the zip *)
+fn _asan_matches (): bool = let
+  var expected : $B.builder_v = $B.create()
+  val _ = _env("ASAN_SHA256", expected)
+  val () = _bput(expected, "  ")
+  val _ = _env("ASAN_DIR", expected)
+  val () = _bput(expected, ".zip")
+in
+  _exec("grep", $L.list_vt_cons(_argument_of("-Fxq"), _arguments2(_argument(expected), _argument(_log_text()))),
+    $P.dev_null(), $P.dev_null()) = 0
+end
+
+fn _asan_unpack_and_install {l:agz}{size:nat | size <= 4096}
+  (bytes: !$A.borrow(byte, l, 4096), size: int size, directory: $B.builder_v): int = let
+  val unpacked = _once(5, bytes, size)
+in
+  if unpacked <> 0 then let
+    val () = $B.builder_free(directory)
+    val () = _out_text("::error::the AddressSanitizer build could not be unpacked\n")
+  in unpacked end
+  else let
+    val _ = _once(6, bytes, size)
+    val installed = _retry(7, bytes, size, size, 0, 0)
+  in
+    if installed <> 0 then let
+      val () = $B.builder_free(directory)
+    in installed end
+    else let
+      var line : $B.builder_v = $B.create()
+      val () = _bput(line, "browser=")
+      val () = _append(line, directory)
+      val () = _bput(line, "/chrome\n")
+      val () = _out(line)
+    in 0 end
+  end
+end
+
+fn _asan {l:agz}{size:nat | size <= 4096}
+  (bytes: !$A.borrow(byte, l, 4096), size: int size): int = let
+  var url : $B.builder_v = $B.create()
+  val has_url = _env("ASAN_URL", url)
+  val () = $B.builder_free(url)
+  var hash : $B.builder_v = $B.create()
+  val has_hash = _env("ASAN_SHA256", hash)
+  val () = $B.builder_free(hash)
+  val @(clean, directory) = _setting("ASAN_DIR", "")
+in
+  if ~(has_url && has_hash && clean && $B.length(directory) > 0) then let
+    val () = $B.builder_free(directory)
+    val () = _out_text("::error::ASAN_URL, ASAN_SHA256 and ASAN_DIR are all required\n")
+  in 1 end
+  else let
+    val downloaded = _retry(3, bytes, size, size, 0, 0)
+  in
+    if downloaded <> 0 then let
+      val () = $B.builder_free(directory)
+    in downloaded end
+    else let
+      val _ = _once(4, bytes, size)
+    in
+      if ~_asan_matches() then let
+        val () = $B.builder_free(directory)
+        val () = _out_text("::error::the SHA-256 of the AddressSanitizer download is not the pinned ASAN_SHA256 (the line above is the file's): refused\n")
+      in 1 end
+      else _asan_unpack_and_install(bytes, size, directory)
+    end
+  end
+end
+
+(* ============================================================
    The command
    ============================================================ *)
 
@@ -800,8 +931,9 @@ implement main0 () = let
     else if _is(view, command_start, command_stop, "browsers") && no_more then _browsers(view, size)
     else if _is(view, command_start, command_stop, "playwright-version") && no_more then _playwright_version()
     else if _is(view, command_start, command_stop, "playwright-environment") && no_more then _playwright_environment()
+    else if _is(view, command_start, command_stop, "asan") && no_more then _asan(view, size)
     else let
-      val () = _say_text("usage: e2e-setup retry LABEL PROGRAM [ARGUMENT...] | npm-ci | browsers | playwright-version | playwright-environment\n")
+      val () = _say_text("usage: e2e-setup retry LABEL PROGRAM [ARGUMENT...] | npm-ci | browsers | playwright-version | playwright-environment | asan\n")
     in 2 end): int
   val () = $A.drop<byte>(frozen, view)
   val () = $A.free<byte>($A.thaw<byte>(frozen))
