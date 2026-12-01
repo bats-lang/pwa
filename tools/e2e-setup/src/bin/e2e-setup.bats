@@ -333,7 +333,7 @@ in
       val () = $P.pipe_end_close(stdin_pipe)
       val () = $P.pipe_end_close(stdout_pipe)
       val () = $P.pipe_end_close(stderr_pipe)
-    in (case+ $P.child_wait(child) of | ~$R.ok(code) => code | ~$R.err(_) => ~1) end
+    in (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(code) => code | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1) end
   | ~$R.err(_) => ~1
 end
 
