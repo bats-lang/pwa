@@ -78,6 +78,13 @@ jobs:
       - name: e2e-setup tool
         run: (cd tools/e2e-setup && bats build --only debug --only native --repository $HOME/repository)
 
+      # The tool the hunt workflow plans, runs and reads its jobs with (bats-lang/pwa#235; area: hunt),
+      # against fixtures of the jobs' results and commands that pass, fail, hang and kill their timeout
+      - name: hunt tool
+        run: |
+          (cd tools/hunt && bats build --only debug --only native --repository $HOME/repository)
+          tests/hunt/check.sh tools/hunt/dist/debug/hunt
+
       - name: Upload library to local repository
         run: bats upload --repository $HOME/repository
 
@@ -306,3 +313,42 @@ jobs:
         env:
           SKIP: ${{ steps.nightly.outputs.skip }}
         run: test "$SKIP" = false
+
+  # The hunt workflow itself (bats-lang/pwa#235; area: hunt), called as an app calls it, but by its
+  # own file (a commit cannot name itself): three fresh jobs that all pass, then three that
+  # pass, hang and fail on purpose, whose result the last job checks in the outputs
+  hunt-passing:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    uses: ./.github/workflows/hunt.yml
+    with:
+      command: 'true'
+      jobs: 3
+      limit: 1m
+      job-timeout-minutes: 15
+      e2e-setup: false
+
+  hunt-mixed:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    uses: ./.github/workflows/hunt.yml
+    with:
+      command: 'case "$HUNT_JOB" in 1) exit 0 ;; 2) sleep 600 ;; 3) exit 7 ;; esac'
+      jobs: 3
+      limit: 5s
+      job-timeout-minutes: 15
+      e2e-setup: false
+      fail-on-finding: false
+
+  hunt-outcomes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: [hunt-passing, hunt-mixed]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job of the first hunt passed
+        env:
+          PASSED: ${{ needs.hunt-passing.outputs.passed }}
+        run: test "$PASSED" = 3
+
+      - name: The second hunt found one job passed, one hung and one failed with 7
+        env:
+          OUTCOMES: ${{ format('{0} {1} {2} {3} {4} {5} {6}', needs.hunt-mixed.outputs.passed, needs.hunt-mixed.outputs.failed, needs.hunt-mixed.outputs.signaled, needs.hunt-mixed.outputs.hung, needs.hunt-mixed.outputs.unknown, needs.hunt-mixed.outputs.missing, needs.hunt-mixed.outputs.unexpected) }}
+        run: test "$OUTCOMES" = "1 1 0 1 0 0 0"
