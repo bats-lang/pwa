@@ -70,6 +70,46 @@ ever), a lock out of sync, a missing lock, the minimum and the key; the
 `check` job runs it, and the example is the action's first user (its
 `package-lock.json` is committed for that).
 
+## The AddressSanitizer build (`asan-url`, `asan-sha256`, pwa#236, piece 5 of pwa#132; keyword: asan)
+
+An app that runs its first screen under Chromium's public AddressSanitizer build (a memory error in the
+browser named where a release build hangs or dies later, quire#575) had two steps of its own: a download
+and a run. The download is now two inputs of the action and one subcommand of the tool, `e2e-setup asan`,
+and the app's step is the call of its test with `QUIRE_BROWSER_EXECUTABLE` (or its own variable) set to the
+output `asan-browser`.
+
+* **The pins are inputs, not literals of the tool.** `asan-url` (empty installs nothing) and `asan-sha256`
+  (required with it). Quire's current values are the documented example, in the input's description:
+  position 1625077 (Chromium 149.0.7827.0, the branch of the headless shell the suite runs),
+  `https://storage.googleapis.com/chromium-browser-asan/linux-release/asan-linux-release-1625077.zip`,
+  SHA-256 `1e4744f206e8a2eca53b3184ff673e1dbed7cdcad146a0f2efc42bdde65749bc`. **How they move:** when the
+  app moves to another Chromium branch (the headless shell its Playwright runs), the app picks the position
+  of that branch in `chromium-browser-asan/linux-release`, downloads it, checks the server's md5 of the file
+  against the download, takes the SHA-256 and changes both inputs in the pull request that moves Playwright;
+  the relock does not move them (they name a file, not a package), and nothing here floats.
+* **The tool** (`asan`, no argument; ASAN_URL, ASAN_SHA256 and ASAN_DIR from the step): `curl -fsSL` with a
+  30 s connect and a 600 s total limit, as `retry` runs a command (a connection that dropped or a body cut
+  short, curl's 7, 18, 28, 35, 52, 55 and 56, is tried again up to E2E_ATTEMPTS times; any other failure
+  ends it); `sha256sum` of the zip, whose line must be `ASAN_SHA256  ASAN_DIR.zip` (`grep -Fxq`), else the
+  file is refused, said with the hash it has, and nothing is unpacked or installed (not retried: another
+  try of the same file gives the same hash); `unzip` of only the files the browser needs
+  (`chrome`, `*.pak`, `icudtl.dat`, `*.bin`, `*.so`, `libvulkan.so.1`, `locales/*`, `chrome_crashpad_handler`,
+  `vk_swiftshader_icd.json`), the zip removed, and `sudo apt-get install libpci3` (the library the build
+  links that the runner image lacks), bounded by apt's own timeouts and retried as above. It prints
+  `browser=<ASAN_DIR>/chrome`, which the step appends to `GITHUB_OUTPUT`. Curl, sha256sum, unzip, rm and
+  apt-get are third-party tools used as they are, run by the tool as `npm` and `grep` are; bats's file
+  package of the tool's lock has no unlink, so `rm -f` is the one call for it.
+* **Not here: freeing the runner's disk.** Quire's step removed .NET, the Android SDK, GHC and CodeQL before
+  the download and failed unless 2 GB were left (quire#1049): which toolchains an app never uses is the
+  app's judgement, and the removal is a runner-image fact, so it stays quire's step (before the call) and
+  moves only when a second app needs it.
+* **Tested** by `tests/e2e-setup/check.sh`, against `registry-stub.js` serving a zip (its `__reset/N` drops
+  the first N connections, its `__truncate/N` sends the whole length in the header and half the body):
+  an install (the files, no unwanted file, the zip gone, libpci3 asked of a stand-in sudo, the output line),
+  two dropped connections and two cut-short bodies retried, a body cut short for ever failing after 3
+  tries with nothing unpacked, a file with another SHA-256 refused with its hash shown and nothing
+  unpacked or installed, and a missing variable. The step of the action itself runs only in a workflow.
+
 ## The old `node-version` input is gone (pwa#254, pwa#261, keyword: input-overlap)
 
 pwa#136 replaced the input `node-version` by `node-version-file` with no overlap; pwa#254 put it back,
