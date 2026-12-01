@@ -79,7 +79,7 @@ in
       val () = $P.pipe_end_close(stdin_pipe)
       val () = $P.pipe_end_close(stdout_pipe)
       val () = $P.pipe_end_close(stderr_pipe)
-    in (case+ $P.child_wait(child) of | ~$R.ok(code) => code | ~$R.err(_) => ~1) end
+    in (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(code) => code | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1) end
   | ~$R.err(_) => ~1
 end
 
@@ -150,7 +150,7 @@ in
       val count = _drain(stderr_fd, acc, scratch, 0, 1024)
       val () = $A.free<byte>(scratch)
       val () = $R.discard<int><$F.io_error>($F.file_close(stderr_fd))
-      val code = (case+ $P.child_wait(child) of | ~$R.ok(c) => c | ~$R.err(_) => ~1): int
+      val code = (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(c) => c | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1): int
       val @(acc_frozen, acc_view) = $A.freeze<byte>(acc)
       val said = (_contains(acc_view, count, first) && _contains(acc_view, count, second)): bool
       val () = $A.drop<byte>(acc_frozen, acc_view)
