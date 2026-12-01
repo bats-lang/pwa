@@ -21,7 +21,7 @@ if (process.env.FREEZE_PROTO) Object.freeze(BrowserType.prototype);
 exports.chromium = new BrowserType();
 `;
 const PLAYWRIGHT_TEST = `
-exports.test = { info() { if (process.env.NO_INFO) throw new Error('outside a test'); return { testId: 't1', titlePath: ['a.spec.js', 'the test'], project: { name: 'desktop' }, timeout: Number(process.env.TEST_TIMEOUT) }; } };
+exports.test = { info() { if (process.env.NO_INFO) throw new Error('outside a test'); return { testId: 't1', titlePath: ['a.spec.js', 'the test'], retry: 0, project: { name: 'desktop' }, timeout: Number(process.env.TEST_TIMEOUT) }; } };
 `;
 // the driver launches, waits for an evidence file (or ends after WAIT_MS), and says what launch returned
 const DRIVER = `
@@ -125,7 +125,7 @@ function play(env, { withCore = true, withTest = true, requires = 1 } = {}) {
 }
 
 test('a page that does not answer: the pause frames, the history and the load, one line printed', async () => {
-  const r = await play({ MODE: 'frames' });
+  const r = await play({ MODE: 'frames', PWA_TEST_EVIDENCE_RUN: 'run-1' });
   assert.equal(r.code, 0);
   assert.match(r.out, /launched true/);
   assert.equal(r.files.length, 1);
@@ -136,6 +136,8 @@ test('a page that does not answer: the pause frames, the history and the load, o
   assert.equal(body.pause.frames[0].url, 'http://x/a.js');
   assert.equal(body.pause.frames[0].line, 4);
   assert.equal(body.url, 'http://x/');
+  // the reporter finds a capture by these three (bats-lang/pwa#233)
+  assert.deepEqual([body.run, body.testId, body.retry], ['run-1', 't1', 0]);
   assert.ok(Array.isArray(body.history.console) && Array.isArray(body.history.inFlight));
   assert.ok(Array.isArray(body.runnerLoad.now.loadavg));
   assert.match(r.err, /gen-pwa test: hang evidence: .*desktop-a\.spec\.js-the-test-1\.json \(page did not answer/);

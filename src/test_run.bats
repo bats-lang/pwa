@@ -32,6 +32,11 @@
       from this process) closes: when gen-pwa ends, however it ends.
    6. --timings <dir> adds Playwright's JSON reporter to each run, into
       <dir>/serial.json and <dir>/parallel.json.
+   7. Every run has the evidence reporter (bats-lang/pwa#233): list and it
+      replace the config's reporters, as --timings' json does. It shows
+      the evidence works before the first test (PREFLIGHT FAILED: <part>:
+      <why>) and says a test that timed out and left no evidence file
+      (EVIDENCE MISSING: <test>), failing the run.
 
    PWA_TEST_PLAYWRIGHT names the Playwright to run (default the
    project's node_modules/.bin/playwright). *)
@@ -662,7 +667,7 @@ datatype run_end =
    server stops the run the same way); 71: argv[2] could not be
    started. A path with a NUL is refused (400) before the file system
    sees it. *)
-#define KEEPER "const http=require('http'),fs=require('fs'),path=require('path'),{spawn}=require('child_process');const [root,cmd,...args]=process.argv.slice(1);const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.webmanifest':'application/manifest+json','.wasm':'application/wasm','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.txt':'text/plain; charset=utf-8','.xml':'application/xml','.epub':'application/epub+zip','.map':'application/json'};const base=path.resolve(root);let child=null,stopping=false,code=143;const server=http.createServer((q,r)=>{try{let p;try{p=decodeURIComponent(new URL(q.url,'http://h').pathname)}catch(e){r.writeHead(400);r.end();return}if(p.includes('\\0')){r.writeHead(400);r.end();return}let f=path.join(base,p);if(f!==base&&!f.startsWith(base+path.sep)){r.writeHead(403);r.end();return}fs.stat(f,(e,s)=>{if(!e&&s.isDirectory())f=path.join(f,'index.html');fs.readFile(f,(e2,d)=>{if(e2){r.writeHead(404,{'content-type':'text/plain; charset=utf-8'});r.end('not found');return}r.writeHead(200,{'content-type':types[path.extname(f).toLowerCase()]||'application/octet-stream','cache-control':'no-store'});r.end(q.method==='HEAD'?undefined:d)})})}catch(e){try{r.writeHead(500);r.end()}catch(e2){}}});const stop=()=>{if(stopping)return;stopping=true;if(!child)process.exit(code);try{process.kill(-child.pid,'SIGTERM')}catch(e){}setTimeout(()=>{try{process.kill(-child.pid,'SIGKILL')}catch(e){}process.exit(code)},5000).unref()};process.on('uncaughtException',e=>{console.error('gen-pwa test: the server failed: '+e.message);code=70;stop()});for(const s of ['SIGINT','SIGTERM','SIGHUP'])process.on(s,stop);process.stdin.on('end',stop);process.stdin.on('error',stop);process.stdin.resume();server.on('error',e=>{console.error('gen-pwa test: cannot serve '+root+': '+e.message);process.exit(70)});fs.stat(path.join(base,'index.html'),e=>{if(e){console.error('gen-pwa test: '+root+'/index.html not found: build the app first');process.exit(70)}server.listen(0,'127.0.0.1',()=>{const port=server.address().port;const env={...process.env,PWA_TEST_BASE_URL:'http://127.0.0.1:'+port,PWA_TEST_PORT:String(port)};const watch=env.PWA_TEST_WATCH_SOURCE;delete env.PWA_TEST_WATCH_SOURCE;if(watch){try{const wd=fs.mkdtempSync(path.join(require('os').tmpdir(),'pwa-test-'));const wf=path.join(wd,'watch.cjs');fs.writeFileSync(wf,watch);process.on('exit',()=>{try{fs.rmSync(wd,{recursive:true,force:true})}catch(e){}});env.NODE_OPTIONS=(env.NODE_OPTIONS?env.NODE_OPTIONS+' ':'')+'--require=\"'+wf+'\"'}catch(e){console.error('gen-pwa test: hang evidence not available: '+e.message)}}child=spawn(cmd,args,{stdio:['ignore','inherit','inherit'],detached:true,env});child.on('error',e=>{console.error('gen-pwa test: cannot run '+cmd+': '+e.message);process.exit(71)});child.on('exit',(status)=>{try{process.kill(-child.pid,'SIGKILL')}catch(e){}process.exit(stopping?code:(status===0?0:1))})})})"
+#define KEEPER "const http=require('http'),fs=require('fs'),path=require('path'),{spawn}=require('child_process');const [root,cmd,...args]=process.argv.slice(1);const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.webmanifest':'application/manifest+json','.wasm':'application/wasm','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.txt':'text/plain; charset=utf-8','.xml':'application/xml','.epub':'application/epub+zip','.map':'application/json'};const base=path.resolve(root);let child=null,stopping=false,code=143;const server=http.createServer((q,r)=>{try{let p;try{p=decodeURIComponent(new URL(q.url,'http://h').pathname)}catch(e){r.writeHead(400);r.end();return}if(p.includes('\\0')){r.writeHead(400);r.end();return}let f=path.join(base,p);if(f!==base&&!f.startsWith(base+path.sep)){r.writeHead(403);r.end();return}fs.stat(f,(e,s)=>{if(!e&&s.isDirectory())f=path.join(f,'index.html');fs.readFile(f,(e2,d)=>{if(e2){r.writeHead(404,{'content-type':'text/plain; charset=utf-8'});r.end('not found');return}r.writeHead(200,{'content-type':types[path.extname(f).toLowerCase()]||'application/octet-stream','cache-control':'no-store'});r.end(q.method==='HEAD'?undefined:d)})})}catch(e){try{r.writeHead(500);r.end()}catch(e2){}}});const stop=()=>{if(stopping)return;stopping=true;if(!child)process.exit(code);try{process.kill(-child.pid,'SIGTERM')}catch(e){}setTimeout(()=>{try{process.kill(-child.pid,'SIGKILL')}catch(e){}process.exit(code)},5000).unref()};process.on('uncaughtException',e=>{console.error('gen-pwa test: the server failed: '+e.message);code=70;stop()});for(const s of ['SIGINT','SIGTERM','SIGHUP'])process.on(s,stop);process.stdin.on('end',stop);process.stdin.on('error',stop);process.stdin.resume();server.on('error',e=>{console.error('gen-pwa test: cannot serve '+root+': '+e.message);process.exit(70)});fs.stat(path.join(base,'index.html'),e=>{if(e){console.error('gen-pwa test: '+root+'/index.html not found: build the app first');process.exit(70)}server.listen(0,'127.0.0.1',()=>{const port=server.address().port;const env={...process.env,PWA_TEST_BASE_URL:'http://127.0.0.1:'+port,PWA_TEST_PORT:String(port)};const watch=env.PWA_TEST_WATCH_SOURCE,rep=env.PWA_TEST_REPORTER_SOURCE;delete env.PWA_TEST_WATCH_SOURCE;delete env.PWA_TEST_REPORTER_SOURCE;env.PWA_TEST_EVIDENCE_RUN=Date.now()+'-'+process.pid;let argv=args;try{const wd=fs.mkdtempSync(path.join(require('os').tmpdir(),'pwa-test-'));process.on('exit',()=>{try{fs.rmSync(wd,{recursive:true,force:true})}catch(e){}});const wf=path.join(wd,'watch.cjs'),rf=path.join(wd,'reporter.cjs');fs.writeFileSync(wf,watch);fs.writeFileSync(rf,rep);env.NODE_OPTIONS=(env.NODE_OPTIONS?env.NODE_OPTIONS+' ':'')+'--require=\"'+wf+'\"';argv=args.map(a=>a.split('@evidence-reporter@').join(rf))}catch(e){console.error('gen-pwa test: PREFLIGHT FAILED: evidence files: '+e.message);process.exit(70)}child=spawn(cmd,argv,{stdio:['ignore','inherit','inherit'],detached:true,env});child.on('error',e=>{console.error('gen-pwa test: cannot run '+cmd+': '+e.message);process.exit(71)});child.on('exit',(status)=>{try{process.kill(-child.pid,'SIGKILL')}catch(e){}process.exit(stopping?code:(status===0?0:1))})})})"
 
 fn _end_of (status: int): run_end =
   if status = 0 then RunPassed()
@@ -854,10 +859,10 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "const running = () => {\n")
   val () = _bput(out, "  try {\n")
   val () = _bput(out, "    const i = require(require.resolve('@playwright/test', { paths: [process.cwd()] })).test.info();\n")
-  val () = _bput(out, "    return { id: i.testId, title: i.titlePath.join(' '), project: (i.project && i.project.name) || 'test', timeout: i.timeout };\n")
+  val () = _bput(out, "    return { id: i.testId, retry: i.retry, title: i.titlePath.join(' '), project: (i.project && i.project.name) || 'test', timeout: i.timeout };\n")
   val () = _bput(out, "  } catch (e) { return null; }\n")
   val () = _bput(out, "};\n")
-  val () = _bput(out, "const numbers = new Map();\n")
+  val () = _bput(out, "const numbers = new Map(); const everyPage = new WeakMap();\n")
   val () = _bput(out, "const write = (info, body, reason) => {\n")
   val () = _bput(out, "  const name = ((info ? info.project + '-' + info.title : 'outside-a-test').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 100)) || 'test';\n")
   val () = _bput(out, "  const n = (numbers.get(name) || 0) + 1; numbers.set(name, n);\n")
@@ -876,7 +881,7 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    const armed = (await within(entry.armed, CMD_MS)).value || { session: null, scripts: new Map(), error: 'not available: the page stopped answering before its debugger was enabled' };\n")
   val () = _bput(out, "    let url = ''; try { url = page.url(); } catch (e) { url = 'not available: ' + why(e); }\n")
   val () = _bput(out, "    const found = await stacks(armed);\n")
-  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
+  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), run: process.env.PWA_TEST_EVIDENCE_RUN, testId: info && info.id, retry: info && info.retry, test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const probe = async (page, entry) => {\n")
   val () = _bput(out, "    while (!stopped && !page.isClosed()) {\n")
@@ -889,7 +894,7 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "  const track = (page) => {\n")
   val () = _bput(out, "    if (pages.has(page)) return;\n")
   val () = _bput(out, "    const entry = { seenAt: Date.now(), history: keepHistory(page), kinds: new Set() };\n")
-  val () = _bput(out, "    entry.armed = arm(page, chromium); pages.set(page, entry);\n")
+  val () = _bput(out, "    entry.armed = arm(page, chromium); pages.set(page, entry); everyPage.set(page, entry);\n")
   val () = _bput(out, "    probe(page, entry).catch((e) => say('hang evidence not available: ' + why(e)));\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const scan = () => { for (const context of browser.contexts()) for (const page of context.pages()) track(page); };\n")
@@ -919,7 +924,7 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "  const core = require(require.resolve('playwright-core', { paths: [process.cwd()] }));\n")
   val () = _bput(out, "  const proto = Object.getPrototypeOf(core.chromium);\n")
   val () = _bput(out, "  if (DIR && !proto.__pwaEvidence) {\n")
-  val () = _bput(out, "    Object.defineProperty(proto, '__pwaEvidence', { value: true });\n")
+  val () = _bput(out, "    Object.defineProperty(proto, '__pwaEvidence', { value: { armed: (page) => { const e = everyPage.get(page); return e ? e.armed : null; } } });\n")
   val () = _bput(out, "    const launch = proto.launch;\n")
   val () = _bput(out, "    proto.launch = async function (...args) {\n")
   val () = _bput(out, "      const browser = await launch.apply(this, args);\n")
@@ -928,6 +933,88 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    };\n")
   val () = _bput(out, "  }\n")
   val () = _bput(out, "} catch (e) { say('hang evidence not available: ' + why(e)); }\n")
+in () end
+
+(* The reporter gen-pwa test adds to each run (bats-lang/pwa#233, piece 4
+   of pwa#132): a Playwright reporter, in the runner process, written by
+   the keeper to reporter.cjs beside the preload. Before the first test
+   (onBegin) it shows the evidence works: the evidence directory is
+   written and read back, and, in a child that loads the preload as the
+   workers do, the project's own playwright-core launches a real browser
+   and the preload arms its page (a DevTools session); a part that does not
+   ends the run with PREFLIGHT FAILED: <part>: <why>. After the run it says
+   each test that timed out and left no evidence file of this run (the file
+   names the test's id and retry) as EVIDENCE MISSING: <test>, and fails
+   the run. JavaScript because Playwright loads a reporter as a module and
+   the child needs the project's playwright-core; the text has no double
+   quote and no backslash, so it is written here as it runs. Search
+   .claude/rules/gen-pwa-test.md for "evidence check". *)
+fn _reporter_source (out: !$B.builder_v >> $B.builder_v): void = let
+  val () = _bput(out, "'use strict';\n")
+  val () = _bput(out, "const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');\n")
+  val () = _bput(out, "const DIR = process.env.PWA_TEST_EVIDENCE_DIR;\n")
+  val () = _bput(out, "const RUN = process.env.PWA_TEST_EVIDENCE_RUN;\n")
+  val () = _bput(out, "const PREFLIGHT_MS = 60000, ARMED_POLLS = 40, ARMED_POLL_MS = 250;\n")
+  val () = _bput(out, "const why = (e) => String((e && e.message) || e).slice(0, 300);\n")
+  val () = _bput(out, "const arms = async () => {\n")
+  val () = _bput(out, "  const core = require(require.resolve('playwright-core', { paths: [process.cwd()] }));\n")
+  val () = _bput(out, "  const seen = Object.getPrototypeOf(core.chromium).__pwaEvidence;\n")
+  val () = _bput(out, "  if (!seen) throw new Error('the preload did not wrap launch of playwright-core');\n")
+  val () = _bput(out, "  const browser = await core.chromium.launch(JSON.parse(process.env.PWA_TEST_PREFLIGHT_LAUNCH));\n")
+  val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    const page = await browser.newPage();\n")
+  val () = _bput(out, "    let armed = null;\n")
+  val () = _bput(out, "    for (let i = 0; i < ARMED_POLLS && !armed; i += 1) { armed = seen.armed(page); if (!armed) await new Promise((resolve) => { setTimeout(resolve, ARMED_POLL_MS); }); }\n")
+  val () = _bput(out, "    if (!armed) throw new Error('the preload did not see the page');\n")
+  val () = _bput(out, "    const state = await armed;\n")
+  val () = _bput(out, "    if (!state.session) throw new Error(state.error);\n")
+  val () = _bput(out, "  } finally { await browser.close(); }\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "if (require.main === module) arms().then(() => process.exit(0), (e) => { console.error(why(e)); process.exit(1); });\n")
+  val () = _bput(out, "const chromiumLaunches = (config) => {\n")
+  val () = _bput(out, "  const seen = new Set();\n")
+  val () = _bput(out, "  for (const project of config.projects) {\n")
+  val () = _bput(out, "    const use = project.use || {};\n")
+  val () = _bput(out, "    if ((use.browserName || use.defaultBrowserType || 'chromium') === 'chromium') seen.add(JSON.stringify(use.launchOptions || {}));\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return [...seen];\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const preflight = (config) => {\n")
+  val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    const probe = path.join(DIR, '.preflight-' + process.pid);\n")
+  val () = _bput(out, "    fs.mkdirSync(DIR, { recursive: true });\n")
+  val () = _bput(out, "    fs.writeFileSync(probe, 'written');\n")
+  val () = _bput(out, "    if (fs.readFileSync(probe, 'utf8') !== 'written') throw new Error('what was read back differs');\n")
+  val () = _bput(out, "    fs.unlinkSync(probe);\n")
+  val () = _bput(out, "  } catch (e) { return 'evidence directory: ' + DIR + ': ' + why(e); }\n")
+  val () = _bput(out, "  for (const launch of chromiumLaunches(config)) {\n")
+  val () = _bput(out, "    const run = spawnSync(process.execPath, [__filename], { env: { ...process.env, PWA_TEST_PREFLIGHT_LAUNCH: launch }, encoding: 'utf8', timeout: PREFLIGHT_MS, killSignal: 'SIGKILL' });\n")
+  val () = _bput(out, "    if (run.status !== 0) return 'browser: ' + (run.error ? why(run.error) : String(run.stderr).trim().slice(-300)) + ' (launch options ' + launch + ')';\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return null;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "class EvidenceReporter {\n")
+  val () = _bput(out, "  constructor() { this.timedOut = []; }\n")
+  val () = _bput(out, "  printsToStdio() { return false; }\n")
+  val () = _bput(out, "  onBegin(config) {\n")
+  val () = _bput(out, "    const failed = preflight(config);\n")
+  val () = _bput(out, "    if (failed) { console.error('PREFLIGHT FAILED: ' + failed); process.exit(1); }\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  onTestEnd(test, result) {\n")
+  val () = _bput(out, "    if (result.status === 'timedOut') this.timedOut.push({ id: test.id, retry: result.retry, name: test.titlePath().filter(Boolean).join(' > ') });\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  onEnd() {\n")
+  val () = _bput(out, "    const kept = new Set();\n")
+  val () = _bput(out, "    for (const name of fs.readdirSync(DIR)) {\n")
+  val () = _bput(out, "      if (!name.endsWith('.json')) continue;\n")
+  val () = _bput(out, "      try { const body = JSON.parse(fs.readFileSync(path.join(DIR, name), 'utf8')); if (body.run === RUN) kept.add(body.testId + ':' + body.retry); } catch (e) { /* not an evidence file */ }\n")
+  val () = _bput(out, "    }\n")
+  val () = _bput(out, "    const missing = this.timedOut.filter((red) => !kept.has(red.id + ':' + red.retry));\n")
+  val () = _bput(out, "    for (const red of missing) console.error('EVIDENCE MISSING: ' + red.name + ' (timed out, retry ' + red.retry + ') left no file in ' + DIR);\n")
+  val () = _bput(out, "    return missing.length ? { status: 'failed' } : undefined;\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "}\n")
+  val () = _bput(out, "module.exports = EvidenceReporter;\n")
 in () end
 
 (* PWA_TEST_EVIDENCE_DIR=<the --evidence directory>, else pwa-evidence
@@ -969,7 +1056,9 @@ fn _run (kind: run_kind, workers: int): run_end = let
     | ParallelRun() => $L.list_vt_cons(_arg_s("--pass-with-no-tests"), $L.list_vt_cons(_workers_arg(workers),
         $L.list_vt_cons(_arg_s("@serial"), $L.list_vt_cons(_arg_s("--grep-invert"), acc))))
     | AsGiven() => $L.list_vt_cons(_workers_arg(workers), acc)): $L.listv($P.arg_entry)
-  val acc = (if timed then $L.list_vt_cons(_arg_s("--reporter=list,json"), acc) else acc): $L.listv($P.arg_entry)
+  (* the evidence reporter is in every run; the keeper puts its file where @evidence-reporter@ is *)
+  val acc = (if timed then $L.list_vt_cons(_arg_s("--reporter=list,json,@evidence-reporter@"), acc)
+    else $L.list_vt_cons(_arg_s("--reporter=list,@evidence-reporter@"), acc)): $L.listv($P.arg_entry)
   val @(acc, _) = _push_user(bv_b, user, k, acc, false)
   val () = $A.drop<byte>(fz_b, bv_b)
   val () = $A.free<byte>($A.thaw<byte>(fz_b))
@@ -980,7 +1069,11 @@ fn _run (kind: run_kind, workers: int): run_end = let
   var source : $B.builder_v = $B.create()
   val () = _bput(source, "PWA_TEST_WATCH_SOURCE=")
   val () = _watch_source(source)
-  val env = $L.list_vt_cons(_arg(bp), $L.list_vt_cons(_evidence_entry(evidenced, evidence), $L.list_vt_cons(_arg(source), _json_entries(timed, kind, timings))))
+  var reporter : $B.builder_v = $B.create()
+  val () = _bput(reporter, "PWA_TEST_REPORTER_SOURCE=")
+  val () = _reporter_source(reporter)
+  val env = $L.list_vt_cons(_arg(bp), $L.list_vt_cons(_evidence_entry(evidenced, evidence), $L.list_vt_cons(_arg(source),
+    $L.list_vt_cons(_arg(reporter), _json_entries(timed, kind, timings)))))
   val @(nul_x | x) = $P.path_of_string_proved("node")
   val @(fz_x, bv_x) = $A.barr_freeze(x)
   val ended = (case+ $P.spawn_inherit_env_with_proved(nul_x | bv_x, _rev(acc, $L.list_vt_nil()), env,
