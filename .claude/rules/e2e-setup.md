@@ -70,6 +70,37 @@ ever), a lock out of sync, a missing lock, the minimum and the key; the
 `check` job runs it, and the example is the action's first user (its
 `package-lock.json` is committed for that).
 
+## The version pins (pwa#144, keyword: version-pins)
+
+`e2e-setup version-pins DIRECTORY` moves the Node and Java version files that Dependabot does not read
+(owner's decisions, 2026-10-20: the tool is bats and lives in pwa, no Renovate App; the versions live in
+`.nvmrc` and `.java-version`, outside `.github`, so the relock's `regenerate` hook can edit them). It is CI
+tooling: it changes nothing pwa generates and nothing an app runs, and adds no capability.
+
+* **Which tool moves which pin.** The daily relock moves the compiler, the repository and the workflow pins;
+  Dependabot moves the actions and the npm lock; `version-pins` moves `.nvmrc`, `.java-version` and the node
+  line of `.tool-versions`. Each repository's relock passes it as `regenerate` with its version files as
+  `regenerate-paths` (one pull request per repository, after this one).
+* **Sources (research, 2026-12-01).** Node: `https://nodejs.org/dist/index.json`, newest first, each
+  `{"version":"v26.13.1","date":"2026-11-20","lts":"Krypton" or false,...}`; the answer is the first release
+  with a string `lts` whose date is 7 or more days before today (Dependabot's cooldown). Java:
+  `https://api.adoptium.net/v3/assets/feature_releases/<n>/ga?architecture=x64&image_type=jdk&os=linux&vendor=eclipse&page_size=20&sort_order=DESC&sort_method=DATE`,
+  each `{"timestamp":"2026-11-18T15:41:19Z","version_data":{"semver":"21.0.13+100000002.0.LTS"},...}`, the
+  first release old enough; its semver is the file's form (setup-java reads it). The feature version stays the
+  file's own (21 does not move to 25: that is a decision). Only Temurin is known: another `distribution:` fails.
+* **Failing loudly.** A lookup that fails (curl's status), gives text that is not JSON or not a list, or holds
+  no release old enough says so on stderr and exits 1; so does a value that is not a version, a java line of a
+  `.tool-versions` (its form is not known), and a workflow or action file with a literal `node-version:` or
+  `java-version:` (check-pins rejects them too). `# unpinned: <reason>` leaves a file alone.
+* **Why curl.** bats has no HTTP client (the avenue exhausted, as for `tools/android-sdk-pins`); curl is run as
+  a third-party tool, `date -u` gives the day, and `find` the files. Everything else is bats. One lookup is made
+  for each version file (a repository has one or two).
+* **Tests** (`src/version_tests.bats`, `bats test`, run by check.yml's step `e2e-setup tool`): each file kind,
+  a v prefix kept, a version already newest, a too-new release skipped, only too-new releases, a lookup that
+  fails, answers that are text, a truncated object, a list without releases, `# unpinned`, a value that is
+  not a version, a workflow with a literal, one with an expression or a `-file` input, another distribution,
+  a java line. The stand-ins are `file://` URLs and `VERSION_PINS_TODAY`.
+
 ## The old `node-version` input is gone (pwa#254, pwa#261, keyword: input-overlap)
 
 pwa#136 replaced the input `node-version` by `node-version-file` with no overlap; pwa#254 put it back,
