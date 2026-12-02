@@ -1,5 +1,5 @@
 (* gradle_wrapper -- the Gradle the generated Android project builds with
-   (bats-lang/pwa#192, keyword: gradle-wrapper, .claude/rules/gradle-wrapper.md).
+   (bats-lang/pwa#192, keyword: gradle-wrapper, .claude/rules/android-lock.md).
 
    The version and the checksum below are the one place pwa states them, as exact text:
    the generated build-android.sh puts gradle-wrapper.properties, written from them, over
