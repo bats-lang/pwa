@@ -44,6 +44,19 @@ inputs:
       between runs under a key that names its content; "true" or "false"),
       for pages that draw Japanese text in the browser (bats-lang/pwa#226)
     default: "false"
+  asan-url:
+    description: >-
+      The address of Chromium's public AddressSanitizer build, a zip (bats-lang/pwa#236,
+      piece 5 of pwa#132). Empty installs none. Quire's pin is the example: position 1625077,
+      Chromium 149.0.7827.0,
+      https://storage.googleapis.com/chromium-browser-asan/linux-release/asan-linux-release-1625077.zip
+    default: ""
+  asan-sha256:
+    description: >-
+      The SHA-256 of that zip, required with asan-url (a file with another one is refused).
+      Quire's pin for the example above is
+      1e4744f206e8a2eca53b3184ff673e1dbed7cdcad146a0f2efc42bdde65749bc
+    default: ""
 outputs:
   playwright-version:
     description: The installed Playwright version
@@ -53,6 +66,11 @@ outputs:
       The browsers directory, also exported as PLAYWRIGHT_BROWSERS_PATH
       to the job's later steps (what gen-pwa test checks)
     value: ${{ steps.version.outputs.browsers }}
+  asan-browser:
+    description: >-
+      The AddressSanitizer build's chrome, for the app's browser executable (empty
+      without asan-url)
+    value: ${{ steps.asan.outputs.browser }}
 runs:
   using: composite
   steps:
@@ -141,6 +159,17 @@ runs:
       run: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup browsers
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ steps.version.outputs.browsers }}
+
+    # keyword: asan (.claude/rules/e2e-setup.md)
+    - name: Install Chromium's AddressSanitizer build
+      id: asan
+      if: inputs.asan-url != ''
+      shell: bash
+      run: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup asan >> "$GITHUB_OUTPUT"
+      env:
+        ASAN_URL: ${{ inputs.asan-url }}
+        ASAN_SHA256: ${{ inputs.asan-sha256 }}
+        ASAN_DIR: ${{ runner.temp }}/asan
 
     # keyword: stall-tools (.claude/rules/e2e-setup.md)
     - name: Name the stall tools' packages

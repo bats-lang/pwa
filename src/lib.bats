@@ -186,16 +186,7 @@ staload PV = "./public_values.sats"
    (bats-lang/quire#247). Fails when a text never shows, a file is not
    handed over once, the app crashes, or the page logs an error to the
    console. *)
-(* build_smoke_test_script_font_scale (bats-lang/pwa#154): the smoke script,
-   and with the text shown it plays the system font scale 1.3 and 2.0 on the
-   emulator and fails unless the page's text is about that many times as high
-   as at 1.0 (the shell sets no textZoom, so the scale reaches the page) and
-   fits the window (android-smoke). *)
-(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_font_scale_devtools, whose shown() asks the page (pwa#201); this keeps its type and its dump-polling text, removed by bats-lang/pwa#203 *)
-#pub fn build_smoke_test_script_font_scale {ni:nat | ni < 256}{n:nat | n + 15000 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 15000] $B.builder(m), app_id: string ni): void
-
-(* build_smoke_test_script_font_scale with the fix of bats-lang/pwa#201 (android-smoke): shown()
+(* build_smoke_test_script_font_scale_devtools (bats-lang/pwa#154, pwa#201; android-smoke): the smoke script, and with the text shown it plays the system font scale 1.3 and 2.0 on the emulator and fails unless the page's text is about that many times as high as at 1.0 (the shell sets no textZoom, so the scale reaches the page) and fits the window. shown()
    asks the page over DevTools whether it is visible and holds the text, as uiautomator's tree
    stays partial on a slow emulator. Its text is longer, so its bound is 16000. The form
    create_android_locked writes. *)
@@ -1146,24 +1137,6 @@ fn _smoke_head_a2_named {n:nat | n + 5800 <= $B.BUILDER_CAP}
   val () = _smoke_head_a2_named_answer(b)
 in _smoke_head_a2_post(b) end
 
-(* shown() polling uiautomator dump: the form before pwa#201, kept byte for byte for the old
-   published forms (deprecated, android-smoke, removed by bats-lang/pwa#203 and #189) *)
-fn _smoke_shown_dump {n:nat | n + 430 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 430] $B.builder(m)): void = let
-  val () = $B.bput(b, "# Waits up to two minutes for $1 on the screen: found is 1 once it shows;\n")
-  val () = $B.bput(b, "# when it gives up, the page's DOM is kept beside ui.xml (android-smoke)\n")
-  val () = $B.bput(b, "shown() {\n")
-  val () = $B.bput(b, "  found=0\n")
-  val () = $B.bput(b, "  for _ in $(seq 60); do\n")
-  val () = $B.bput(b, "    sleep 2\n")
-  val () = $B.bput(b, "    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || continue\n")
-  val () = $B.bput(b, "    adb shell cat /sdcard/ui.xml > \"$OUT/ui.xml\" || continue\n")
-  val () = $B.bput(b, "    if grep -qF \"$1\" \"$OUT/ui.xml\"; then found=1; return 0; fi\n")
-  val () = $B.bput(b, "  done\n")
-  val () = $B.bput(b, "  keep_dom\n")
-  val () = $B.bput(b, "}\n")
-in end
-
 (* shown() asking the page over DevTools (android-smoke, pwa#201) *)
 fn _smoke_shown_devtools {n:nat | n + 920 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 920] $B.builder(m)): void = let
@@ -1606,12 +1579,6 @@ fn _smoke_tail_a {n:nat | n + 650 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "if [ $found = 0 ]; then\n")
 in end
 
-(* the line for a text that never showed, the form before pwa#201 (deprecated, android-smoke, removed by bats-lang/pwa#203 and #189) *)
-fn _smoke_never_dump {n:nat | n + 70 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 70] $B.builder(m)): void = let
-  val () = $B.bput(b, "  echo \"'$TEXT' was not on the screen after two minutes\"; status=1\n")
-in end
-
 (* the same line with what the DevTools polls answered (android-smoke, pwa#201) *)
 fn _smoke_never_devtools {n:nat | n + 200 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 200] $B.builder(m)): void = let
@@ -1628,17 +1595,6 @@ fn _smoke_tail_b {n:nat | n + 180 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "fi\n")
   val () = $B.bput(b, "exit $status\n")
 in end
-
-(* the old forms keep the text they had before pwa#201 (android-smoke) *)
-implement build_smoke_test_script_font_scale (b, app_id) = let
-  val () = _smoke_head_a1(b, app_id)
-  val () = _smoke_head_a2(b)
-  val () = _smoke_shown_dump(b)
-  val () = _smoke_head_b(b)
-  val () = _smoke_font_scale(b)
-  val () = _smoke_tail_a(b)
-  val () = _smoke_never_dump(b)
-in _smoke_tail_b(b) end
 
 implement build_smoke_test_script_font_scale_devtools (b, app_id) = let
   val () = _smoke_head_a1(b, app_id)

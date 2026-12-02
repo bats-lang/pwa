@@ -10,7 +10,8 @@
 # tools' apt calls bounded (a
 # stalled apt-get is stopped and the next attempt runs, pwa#163) and their packages kept
 # between runs (a miss, a hit that asks the mirror for nothing, a cache of another libc6, a
-# damaged package, the key, pwa#227). The action's YAML (setup-node, the cache) can
+# damaged package, the key, pwa#227), and the AddressSanitizer build (a stand-in server: a
+# connection dropped and a body cut short are retried, a file with another SHA-256 is refused, pwa#236). The action's YAML (setup-node, the cache) can
 # only run in a workflow: the job of check.yml that uses it is that test.
 # usage: tests/e2e-setup/check.sh <the e2e-setup tool, tools/e2e-setup/dist/debug/e2e-setup>
 set -eu
@@ -21,7 +22,8 @@ TOOL=${1:?usage: tests/e2e-setup/check.sh <the e2e-setup tool>}
 TOOL=$(cd "$(dirname "$TOOL")" && pwd)/$(basename "$TOOL")
 TMP=$(mktemp -d)
 STUB_PID=
-cleanup() { [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true; rm -rf "$TMP"; }
+ASAN_STUB_PID=
+cleanup() { [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true; [ -z "$ASAN_STUB_PID" ] || kill "$ASAN_STUB_PID" 2>/dev/null || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $1"; shift; for f in "$@"; do echo "--- $f"; cat "$f"; done; exit 1; }
 export E2E_PAUSE_S=0 E2E_NPM_RETRY_MIN_MS=50 E2E_NPM_RETRY_MAX_MS=200
@@ -431,5 +433,61 @@ grep -qE '^job took 10[0-9] s$' "$TMP/took" || fail "the seconds from JOB_TOOK_S
 # the action starts the clock and puts the script on PATH; android.yml has the line in each of its 3 jobs
 grep -q 'JOB_TOOK_START=' "$ACT/action.yml" || fail "e2e-setup does not start the clock"
 [ "$(grep -c 'echo "job took ' "$HERE/../../.github/workflows/android.yml")" = 3 ] || fail "android.yml does not print the line in each of its jobs"
+
+# --- the AddressSanitizer build (pwa#236): a stand-in server that drops connections and cuts the body short
+mkdir -p "$TMP/asan-src/locales"
+printf '#!/bin/sh\necho chrome\n' > "$TMP/asan-src/chrome"; chmod +x "$TMP/asan-src/chrome"
+for f in resources.pak icudtl.dat snapshot.bin libEGL.so libvulkan.so.1 locales/en-US.pak chrome_crashpad_handler vk_swiftshader_icd.json unwanted.txt; do
+  head -c 200000 /dev/urandom > "$TMP/asan-src/$f"
+done
+(cd "$TMP/asan-src" && zip -q -r "$TMP/asan.zip" .)
+ASAN_HASH=$(sha256sum "$TMP/asan.zip" | cut -d' ' -f1)
+node "$HERE/registry-stub.js" "$TMP/asan.zip" > "$TMP/asan-port" &
+ASAN_STUB_PID=$!
+for _ in $(seq 50); do [ -s "$TMP/asan-port" ] && break; sleep 0.1; done
+ASAN_PORT=$(cat "$TMP/asan-port")
+# sudo and apt-get are the runner's: a stand-in sudo says what it was asked
+cat > "$TMP/bin/sudo" <<'FAKE'
+#!/bin/sh
+echo "sudo $*" >> "$FAKE_SUDO"
+FAKE
+chmod +x "$TMP/bin/sudo"
+asan() { # <fault> <count> <sha256> -> the tool against the stub, in a fresh directory $TMP/asan-run
+  rm -rf "$TMP/asan-run"; mkdir -p "$TMP/asan-run"; rm -f "$TMP/sudo.args"
+  curl -s "http://127.0.0.1:$ASAN_PORT/__reset/0" >/dev/null; curl -s "http://127.0.0.1:$ASAN_PORT/__truncate/0" >/dev/null
+  curl -s "http://127.0.0.1:$ASAN_PORT/__$1/$2" >/dev/null
+  (cd "$TMP/asan-run" && PATH="$TMP/bin:$PATH" FAKE_SUDO="$TMP/sudo.args" ASAN_URL="http://127.0.0.1:$ASAN_PORT/asan.zip" \
+    ASAN_SHA256=$3 ASAN_DIR="$TMP/asan-run/asan" "$TOOL" asan) > "$TMP/out" 2>&1
+}
+asan reset 0 "$ASAN_HASH" || fail "the AddressSanitizer build was not installed" "$TMP/out"
+grep -qx "browser=$TMP/asan-run/asan/chrome" "$TMP/out" || fail "the browser line" "$TMP/out"
+[ -x "$TMP/asan-run/asan/chrome" ] || fail "chrome was not unpacked"
+for f in resources.pak icudtl.dat snapshot.bin libEGL.so libvulkan.so.1 locales/en-US.pak chrome_crashpad_handler vk_swiftshader_icd.json; do
+  [ -f "$TMP/asan-run/asan/$f" ] || fail "$f was not unpacked" "$TMP/out"
+done
+[ ! -e "$TMP/asan-run/asan/unwanted.txt" ] || fail "a file the browser does not need was unpacked"
+[ ! -e "$TMP/asan-run/asan.zip" ] || fail "the zip was kept"
+grep -q 'libpci3' "$TMP/sudo.args" || fail "libpci3 was not installed" "$TMP/sudo.args"
+# a dropped connection and a body cut short are tried again, as retry tries again
+asan reset 2 "$ASAN_HASH" || fail "two dropped connections were not retried" "$TMP/out"
+grep -q 'AddressSanitizer download: the download failed (try 1 of 3)' "$TMP/out" || fail "the warning of a dropped connection" "$TMP/out"
+[ "$(curl -s "http://127.0.0.1:$ASAN_PORT/__count")" = 3 ] || fail "requests seen after two resets: $(curl -s "http://127.0.0.1:$ASAN_PORT/__count"), not 3"
+asan truncate 2 "$ASAN_HASH" || fail "two cut-short downloads were not retried" "$TMP/out"
+grep -q 'AddressSanitizer download: the download failed (try 2 of 3)' "$TMP/out" || fail "the warning of a cut-short download" "$TMP/out"
+grep -q 'curl: (18)' "$TMP/out" || fail "curl did not say the body was cut short" "$TMP/out"
+[ -x "$TMP/asan-run/asan/chrome" ] || fail "chrome was not unpacked after a cut-short download"
+# a body cut short for ever: three tries, said
+asan truncate 1000 "$ASAN_HASH" && fail "endless cut-short downloads passed" "$TMP/out"
+grep -q 'AddressSanitizer download failed 3 times on a download' "$TMP/out" || fail "the message of exhausted tries" "$TMP/out"
+[ ! -e "$TMP/asan-run/asan" ] || fail "something was unpacked from a download that never finished"
+# a file with another SHA-256 is refused and said, with the hash it has, and nothing is unpacked or installed
+asan reset 0 "$(printf '0%.0s' $(seq 64))" && fail "a file with the wrong SHA-256 was accepted" "$TMP/out"
+grep -q "$ASAN_HASH  $TMP/asan-run/asan.zip" "$TMP/out" || fail "the hash of the file is not shown" "$TMP/out"
+grep -q 'is not the pinned ASAN_SHA256' "$TMP/out" || fail "the refusal is not said" "$TMP/out"
+[ ! -e "$TMP/asan-run/asan" ] || fail "a refused file was unpacked"
+[ ! -e "$TMP/sudo.args" ] || fail "a refused file's libraries were installed" "$TMP/sudo.args"
+# the three variables are required
+(cd "$TMP" && ASAN_SHA256=$ASAN_HASH ASAN_DIR="$TMP/x" "$TOOL" asan) > "$TMP/out" 2>&1 && fail "no ASAN_URL passed" "$TMP/out"
+grep -q 'ASAN_URL, ASAN_SHA256 and ASAN_DIR are all required' "$TMP/out" || fail "the message of a missing variable" "$TMP/out"
 
 echo "e2e-setup: all checks passed"
