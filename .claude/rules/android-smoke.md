@@ -232,24 +232,19 @@ paths:
   question from its document): a dump that never holds the text while the page has
   it passes, with no `uiautomator` call; a dump that holds a text the page lacks,
   and a page that has the text but is not visible, fail.
-* **Overlap, not an in-place change (pwa#202).** The new text does not fit the
-  published `n + 15000` of `build_smoke_test_script_font_scale` (head 10400 to about
-  10900 bytes), and a published bound is part of the type a dependent compiles
-  against. So the type and the text of the two published forms are unchanged
-  (`build_smoke_test_script_font_scale`, `n + 15000`: it still polls
-  `uiautomator dump`, byte for byte the script of main before pwa#201), and the
-  fix is the new form beside it,
-  `build_smoke_test_script_font_scale_devtools` (`n + 16000`), which `create_android_locked`
-  writes and so which every app build's `smoke-test.sh` is. The script is built from
-  pieces (`_smoke_head_a`, `_smoke_shown_dump` or `_smoke_shown_devtools`,
-  `_smoke_head_b`, the font scale step, `_smoke_tail_a`, `_smoke_never_dump` or
-  `_smoke_never_devtools`, `_smoke_tail_b`) each with its own bound, so the old forms
-  keep their proof. `tests/dynamic/smoke-compat` calls the old forms and compares
-  their text with `expected`, so an edit cannot drop them. The old
-  `font_scale` is removed by bats-lang/pwa#203 (the form without the font
-  scale step was removed by #189).
-  `build_main_activity` is not changed (11500). No dependent calls either form
-  directly (quire's `gen-pwa` calls `create_android_locked`).
+* **Overlap, not an in-place change (pwa#202).** The new text did not fit the published
+  `n + 15000` of the old font scale form (head 10400 to about 10900 bytes),
+  and a published bound is part of the type a dependent compiles against. So the fix was
+  the new form `build_smoke_test_script_font_scale_devtools` (`n + 16000`) beside it, which
+  `create_android_locked` writes and so which every app build's `smoke-test.sh` is, and the
+  old form (it polled `uiautomator dump`) was kept for one published version and removed by
+  bats-lang/pwa#203 (the form without the font scale step was removed by #189), with its
+  `shown()` and failure-line pieces. The script is built from pieces (`_smoke_head_a`,
+  `_smoke_shown_devtools`, `_smoke_head_b`, the font scale step, `_smoke_tail_a`,
+  `_smoke_never_devtools`, `_smoke_tail_b`) each with its own bound.
+  `tests/dynamic/smoke-compat` calls the old forms that remain and compares their text with
+  `expected`, so an edit cannot drop them. `build_main_activity` is not changed (11500). No
+  dependent calls either form directly (quire's `gen-pwa` calls `create_android_locked`).
 
 # The system font scale on the emulator (pwa#154, quire#412)
 
@@ -269,7 +264,7 @@ paths:
 * The activity is recreated by a font scale (see the file hand-over steps), so each
   scale is probed again until the answer is right, 15 tries 2 s apart: a page that
   is still loading, or still at the old scale, is not a failure, the last answer is.
-* `build_smoke_test_script_font_scale` is the form `create_android_locked` writes;
+* `build_smoke_test_script_font_scale_devtools` is the form of this step `create_android_locked` once wrote;
   `tests/android-smoke-dom/check.sh` plays the step against the stand-in
   `adb` (it records the scale set) and `server.py`, whose probe answers a line
   20 px times the scale: passes; the line staying at 20 px (a shell with

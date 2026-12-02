@@ -211,7 +211,7 @@ fn _sh {sn:nat}
         val k = (case+ $F.file_read(out_fd, buf, 4096) of
           | ~$R.ok(n) => n | ~$R.err(_) => 0): int
         val () = $R.discard<int><$F.io_error>($F.file_close(out_fd))
-        val ec = (case+ $P.child_wait(child) of | ~$R.ok(n) => n | ~$R.err(_) => ~1): int
+        val ec = (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(n) => n | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1): int
         val @(fz_b, bv_b) = $A.freeze<byte>(buf)
         val () = _put_line(bv_b, 0, k, out)
         val () = $A.drop<byte>(fz_b, bv_b)
@@ -642,7 +642,7 @@ in if per < 1 then 1 else per end
    its own outcome (70, 71, 143, below) or Playwright's, which it passes
    on only as 0 (passed) or 1 (failed), so Playwright's status can never
    be read as one of the keeper's. When the keeper's exit status cannot be
-   read (child_wait's error: a signal, or waitpid failed) that is
+   read (child_wait_outcome's signaled, wait_failed and wait_unexpected: a signal, or waitpid failed) that is
    KeeperStatusUnread, not a failure of Playwright. *)
 datatype run_end =
   | RunPassed
@@ -991,9 +991,11 @@ fn _run (kind: run_kind, workers: int): run_end = let
         val () = $P.pipe_end_close(serr_p)
         (* sin_p, the keeper's stdin, stays open until it ends: its end,
            at gen-pwa's end however it comes, is what stops the keeper *)
-        val ec = (case+ $P.child_wait(child) of
-          | ~$R.ok(n) => _end_of(n)
-          | ~$R.err(_) => KeeperStatusUnread()): run_end
+        val ec = (case+ $P.child_wait_outcome(child) of
+          | ~$P.child_exited(n) => _end_of(n)
+          | ~$P.child_signaled(_) => KeeperStatusUnread()
+          | ~$P.child_wait_failed(_) => KeeperStatusUnread()
+          | ~$P.child_wait_unexpected(_) => KeeperStatusUnread()): run_end
         val () = $P.pipe_end_close(sin_p)
       in ec end
     | ~$R.err(_) => KeeperAbsent()): run_end
