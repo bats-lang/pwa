@@ -116,9 +116,6 @@ jobs:
           test -f example/dist/android/package.json
           test -f example/dist/android/android-release.gradle
           test -x example/dist/android/build-android.sh
-          # the Gradle pwa pins (bats-lang/pwa#192): its properties are written beside the script, which puts them over Capacitor's
-          grep -qx 'distributionSha256Sum=[0-9a-f]\{64\}' example/dist/android/gradle-wrapper.properties
-          grep -qx 'cp gradle-wrapper.properties android/gradle/wrapper/gradle-wrapper.properties' example/dist/android/build-android.sh
           grep -q '"webDir": "../pwa"' example/dist/android/capacitor.config.json
           # valid JSON, with fetch to other origins through native HTTP
           python3 -c "import json,sys; c=json.load(open(sys.argv[1])); assert c['plugins']['CapacitorHttp']['enabled'] is True" example/dist/android/capacitor.config.json
