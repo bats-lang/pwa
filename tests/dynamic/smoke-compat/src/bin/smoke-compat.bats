@@ -15,6 +15,9 @@
    build_smoke_test_script_scaled_probes_printed (pwa#335, removed by the ticket filed with it), the
    form before the page-state script named each DevTools outcome in
    build_smoke_test_script_scaled_probes_named: its text still reads answer['result']['result']['value'].
+   After a fourth line of '=' signs it prints build_smoke_test_script_scaled_probes_named (pwa#357,
+   removed by the ticket filed with it), the form before the wait for the user-completed event in
+   build_smoke_test_script_scaled_probes_completed.
    (The forms without the font scale step and with the dump-polling shown() were removed by pwa#189
    and pwa#203.) *)
 fun _print {l:agz}{cap:pos}{n:nat | n <= cap}{i:nat | i <= n} .<n - i>.
@@ -47,4 +50,10 @@ implement main0 () = let
   val @(a6, n6) = $B.into_arr(b6)
   val () = println! ("==========")
   val () = _print(a6, n6, 0)
-in $A.free<byte>(a6) end
+  val () = $A.free<byte>(a6)
+  var b7 = $B.create()
+  val () = $P.build_smoke_test_script_scaled_probes_named(b7, "dev.bats.example")
+  val @(a7, n7) = $B.into_arr(b7)
+  val () = println! ("==========")
+  val () = _print(a7, n7, 0)
+in $A.free<byte>(a7) end
