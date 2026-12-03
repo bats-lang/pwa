@@ -210,11 +210,11 @@ staload GW = "./gradle_wrapper.sats"
 #pub fn build_smoke_test_script_scaled_probes_printed {ni:nat | ni < 256}{n:nat | n + 20600 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 20600] $B.builder(m), app_id: string ni): void
 
+(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_completed, which waits for the user-completed event before the first launch (pwa#357); this keeps its type and its text, removed by pwa#358 *)
 (* a form: build_smoke_test_script_scaled_probes_printed with the page-state script of the evidence naming each DevTools outcome (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value; the old form raised KeyError on a reply with no value. Its text is longer, so its bound is 21800. *)
 #pub fn build_smoke_test_script_scaled_probes_named {ni:nat | ni < 256}{n:nat | n + 21800 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 21800] $B.builder(m), app_id: string ni): void
 
-(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_completed, which waits for the user-completed event before the first launch (pwa#357); this keeps its type and its text, removed by pwa#358 *)
 (* the newest form: build_smoke_test_script_scaled_probes_named with a wait, after the user's unlock, for system_server's user-completed event, which relaunches an app that is launched before it (android-smoke, pwa#357). Its text is longer, so its bound is 22485. *)
 #pub fn build_smoke_test_script_scaled_probes_completed {ni:nat | ni < 256}{n:nat | n + 22485 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 22485] $B.builder(m), app_id: string ni): void
