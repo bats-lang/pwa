@@ -18,6 +18,7 @@
 staload TR = "./test_run.sats"
 staload SP = "./static_pages.sats"
 staload PV = "./public_values.sats"
+staload EW = "./e2e_waits.sats"
 staload GW = "./gradle_wrapper.sats"
 
 (* ============================================================
@@ -1917,6 +1918,26 @@ implement test_run () = $TR.gen_test_run ()
 implement pages_wanted () = $SP.pages_wanted ()
 
 implement pages_run () = $SP.pages_run ()
+
+(* ============================================================
+   gen-pwa e2e-waits (bats-lang/pwa#361, keyword: e2e waits)
+   ============================================================ *)
+
+(* Whether the program's first argument is "e2e-waits": an app's generator
+   then reads the specs of its e2e/ for a wait by time instead of generating.
+   Build tooling for the app's CI: nothing of it is part of what pwa
+   generates or of what the app runs. *)
+#pub fn e2e_waits_wanted (): bool
+
+(* gen-pwa e2e-waits [ROOT]: the findings of ROOT/e2e (waitForTimeout, a
+   setTimeout sleep, setCPUThrottlingRate, a wait limit past the test's
+   budget) said on standard output, one for each line, with its file and
+   line; 0 when there are none, 1 when there are (src/e2e_waits.bats) *)
+#pub fn e2e_waits_run (): int
+
+implement e2e_waits_wanted () = $EW.e2e_waits_wanted ()
+
+implement e2e_waits_run () = $EW.e2e_waits_run ()
 
 (* ============================================================
    gen-pwa values (bats-lang/pwa#244, keyword: public-values)
