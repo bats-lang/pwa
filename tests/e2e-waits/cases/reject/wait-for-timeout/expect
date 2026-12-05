@@ -1,1 +1,1 @@
-e2e/a.spec.js:3: waitForTimeout( holds the test for a time; wait for an event
+e2e/a.spec.js:3: waitForTimeout( holds the test for a time; wait for an event (await page.waitForTimeout(500);)

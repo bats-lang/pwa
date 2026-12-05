@@ -1,1 +1,1 @@
-e2e/a.spec.js:4: Emulation.setCPUThrottlingRate widens a race; hold the async step open with the page's own gate
+e2e/a.spec.js:4: Emulation.setCPUThrottlingRate widens a race; hold the async step open with the page's own gate (await session.send('Emulation.setCPUThrottlingRate', { rate: 4 });)
