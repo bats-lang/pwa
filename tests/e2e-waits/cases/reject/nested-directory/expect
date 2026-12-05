@@ -1,0 +1,1 @@
+e2e/deeper/b.case.js:1: waitForTimeout( holds the test for a time; wait for an event (export const settle = page => page.waitForTimeout(250);)
