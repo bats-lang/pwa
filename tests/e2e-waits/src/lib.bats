@@ -134,11 +134,11 @@ fn _same_as_file {l:agz}{n:nat | n <= 65536} (view: !$A.borrow(byte, l, 65536), 
 
 (* The generator in the case's directory with e2e-waits: its exit status, and whether its standard output is exactly
    the file `expect` of the case (an accepted case has none, and says nothing) *)
-fn _case {k,c:nat | k < 10; c < 100} (kind: string k, name: string c, expected: bool): @(int, bool) = let
+fn _case {k,c,w:nat | k < 10; c < 100; w < 20} (kind: string k, name: string c, command: string w, expected: bool): @(int, bool) = let
   val @(nul | path) = $P.path_of_string_proved("env")
   val @(frozen, view) = $A.barr_freeze(path)
   val argv = _cons(_arg("env"), _cons(_arg("-C"), _cons(_arg_of(_path(kind, name, "")),
-    _cons(_arg(GENERATOR), _cons(_arg("e2e-waits"), _nil())))))
+    _cons(_arg(GENERATOR), _cons(_arg(command), _nil())))))
   val spawned = $P.spawn_inherit_env_with_proved(nul | view, argv, _nil(), $P.inherit(), $P.pipe_new(), $P.inherit())
   val () = $A.cborrow_drop(frozen, view)
   val () = $A.barr_free($A.barr_thaw(frozen))
@@ -164,11 +164,16 @@ in
 end
 
 fn _accepts {c:nat | c < 100} (name: string c): bool = let
-  val @(status, said_nothing) = _case("accept", name, false)
+  val @(status, said_nothing) = _case("accept", name, "e2e-waits", false)
 in status = 0 && said_nothing end
 
 fn _refuses {c:nat | c < 100} (name: string c): bool = let
-  val @(status, same) = _case("reject", name, true)
+  val @(status, same) = _case("reject", name, "e2e-waits", true)
+in status = 1 && same end
+
+(* gen-pwa test runs the lint first and stops before any browser: the findings on standard output, exit 1 *)
+fn _test_refuses {c:nat | c < 100} (name: string c): bool = let
+  val @(status, same) = _case("reject", name, "test", true)
 in status = 1 && same end
 
 (* ============================================================
@@ -193,5 +198,26 @@ fn test_bare_setTimeout_sleep_is_refused (): bool = _refuses("bare-sleep")
 fn test_cpu_throttling_is_refused (): bool = _refuses("cpu-throttle")
 
 fn test_limit_past_the_budget_is_refused (): bool = _refuses("limit-past-budget")
+
+(* a timer whose handle is cleared near it is a limit, not a sleep; a yield (delay 0) is no wait *)
+fn test_cleared_handle_is_accepted (): bool = _accepts("handle-cleared-limit")
+
+fn test_zero_delay_is_accepted (): bool = _accepts("zero-delay-yield")
+
+(* a file with no test.setTimeout above a limit has no budget this lint can read, so no limit is judged *)
+fn test_limit_without_a_budget_is_accepted (): bool = _accepts("limit-without-a-budget")
+
+fn test_arrow_sleep_is_refused (): bool = _refuses("arrow-sleep")
+
+fn test_handle_never_cleared_is_refused (): bool = _refuses("handle-never-cleared")
+
+(* a spec in a directory below e2e/ is read too *)
+fn test_nested_directory_is_read (): bool = _refuses("nested-directory")
+
+(* each finding is a line of its own, with its file and line *)
+fn test_two_findings_are_two_lines (): bool = _refuses("two-findings")
+
+(* gen-pwa test says the same and stops before a browser starts *)
+fn test_gen_pwa_test_refuses_a_suite_that_waits (): bool = _test_refuses("wait-for-timeout")
 
 end

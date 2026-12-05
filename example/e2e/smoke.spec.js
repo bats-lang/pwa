@@ -37,8 +37,10 @@ test('the page holds no script but bridge\'s, and marks nothing of its own', asy
     input.id = 'given-file';
     document.body.append(input);
   });
+  // the page's own change handler and the frame after it: the event is delivered, nothing waits for a time
+  const delivered = page.evaluate(() => new Promise(done => document.getElementById('given-file').addEventListener('change', () => requestAnimationFrame(() => done()), { once: true })));
   await page.setInputFiles('#given-file', { name: 'book.txt', mimeType: 'text/plain', buffer: Buffer.from('a book') });
-  await page.waitForTimeout(200);
+  await delivered;
   expect(await page.evaluate(() => window.persistAsked)).toBe(0);
 });
 
