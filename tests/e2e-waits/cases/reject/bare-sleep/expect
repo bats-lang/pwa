@@ -1,0 +1,1 @@
+e2e/a.spec.js:3: setTimeout sleep (setTimeout(r, 500)); wait for an event
