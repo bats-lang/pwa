@@ -8,6 +8,8 @@ const served = process.env.PWA_TEST_BASE_URL;
 export default defineConfig({
   testDir: './e2e',
   timeout: 30000,
+  // slow tests: the owner's ruling is no slow-test report (bats-lang/pwa#250)
+  reportSlowTests: null,
   use: {
     baseURL: served || 'http://localhost:3737',
     headless: true,

@@ -157,11 +157,11 @@ paths:
   `registry.js`); 9 of 12 runs of quire's `android / build-android` failed on
   it. `fetch-pnpm.sh` (written beside `build-android.sh`, which sources it)
   runs pnpm once, again when the output says the network failed (the same
-  family of words as the e2e-setup action's `retry.sh`), 3 tries and a pause
+  family of words as the e2e-setup action's `e2e-setup retry`), 3 tries and a pause
   that doubles, and exits non-zero naming the URL pnpm named. Shell, since
   it is a generated script that runs in an app's checkout with no bats and
-  no pwa (`retry.sh` cannot be called from there); the avenue tried first
-  was `retry.sh`, which is a file of this repository and not of the app's.
+  no pwa (`e2e-setup retry` cannot be called from there); the avenue tried first
+  was `e2e-setup retry`, which is a file of this repository and not of the app's.
 * Pins: the wrapper's sha512 in the `corepack pnpm@12.9.1+sha512.<hex>`
   spec (corepack refuses another tarball), and the binary's sha256 for
   linux-x64, linux-arm64, darwin-x64 and darwin-arm64 (glibc); any other host
@@ -232,24 +232,19 @@ paths:
   question from its document): a dump that never holds the text while the page has
   it passes, with no `uiautomator` call; a dump that holds a text the page lacks,
   and a page that has the text but is not visible, fail.
-* **Overlap, not an in-place change (pwa#202).** The new text does not fit the
-  published `n + 15000` of `build_smoke_test_script_font_scale` (head 10400 to about
-  10900 bytes), and a published bound is part of the type a dependent compiles
-  against. So the type and the text of the two published forms are unchanged
-  (`build_smoke_test_script_font_scale`, `n + 15000`: it still polls
-  `uiautomator dump`, byte for byte the script of main before pwa#201), and the
-  fix is the new form beside it,
-  `build_smoke_test_script_font_scale_devtools` (`n + 16000`), which `create_android_locked`
-  writes and so which every app build's `smoke-test.sh` is. The script is built from
-  pieces (`_smoke_head_a`, `_smoke_shown_dump` or `_smoke_shown_devtools`,
-  `_smoke_head_b`, the font scale step, `_smoke_tail_a`, `_smoke_never_dump` or
-  `_smoke_never_devtools`, `_smoke_tail_b`) each with its own bound, so the old forms
-  keep their proof. `tests/dynamic/smoke-compat` calls the old forms and compares
-  their text with `expected`, so an edit cannot drop them. The old
-  `font_scale` is removed by bats-lang/pwa#203 (the form without the font
-  scale step was removed by #189).
-  `build_main_activity` is not changed (11500). No dependent calls either form
-  directly (quire's `gen-pwa` calls `create_android_locked`).
+* **Overlap, not an in-place change (pwa#202).** The new text did not fit the published
+  `n + 15000` of the old font scale form (head 10400 to about 10900 bytes),
+  and a published bound is part of the type a dependent compiles against. So the fix was
+  the new form `build_smoke_test_script_font_scale_devtools` (`n + 16000`) beside it, which
+  `create_android_locked` writes and so which every app build's `smoke-test.sh` is, and the
+  old form (it polled `uiautomator dump`) was kept for one published version and removed by
+  bats-lang/pwa#203 (the form without the font scale step was removed by #189), with its
+  `shown()` and failure-line pieces. The script is built from pieces (`_smoke_head_a`,
+  `_smoke_shown_devtools`, `_smoke_head_b`, the font scale step, `_smoke_tail_a`,
+  `_smoke_never_devtools`, `_smoke_tail_b`) each with its own bound.
+  `tests/dynamic/smoke-compat` calls the old forms that remain and compares their text with
+  `expected`, so an edit cannot drop them. `build_main_activity` is not changed (11500). No
+  dependent calls either form directly (quire's `gen-pwa` calls `create_android_locked`).
 
 # The system font scale on the emulator (pwa#154, quire#412)
 
@@ -269,7 +264,7 @@ paths:
 * The activity is recreated by a font scale (see the file hand-over steps), so each
   scale is probed again until the answer is right, 15 tries 2 s apart: a page that
   is still loading, or still at the old scale, is not a failure, the last answer is.
-* `build_smoke_test_script_font_scale` is the form `create_android_locked` writes;
+* `build_smoke_test_script_font_scale_devtools` is the form of this step `create_android_locked` once wrote;
   `tests/android-smoke-dom/check.sh` plays the step against the stand-in
   `adb` (it records the scale set) and `server.py`, whose probe answers a line
   20 px times the scale: passes; the line staying at 20 px (a shell with
@@ -300,10 +295,10 @@ paths:
   no reason for it.
 * `check.yml` has a `workflow_dispatch` input `emulator-options`, handed to `android.yml`'s
   `emulator-extra-options` and added to the emulator's options (`-cores 1`).
-* The cause and the wait (pwa#207): `sys.boot_completed` is set by system_server before user 0 is
+* The wait (pwa#207, and not the whole cause: quire run 47175876643 passed it and was relaunched 0.7 s after system_server's user-completed event, which comes 5 s after the unlock, so `build_smoke_test_script_scaled_probes_completed` also waits for that event's log line, `check.sh` case 12, pwa#357): `sys.boot_completed` is set by system_server before user 0 is
   unlocked, and the unlock (`ssm.onCompletedEventUser-0_{|Unlocked|}_...`, the theme overlays
   SystemUI writes, the user-completed boot work) runs after it, so the first launch of 57.8 was
-  inside it. The newest smoke form (`build_smoke_test_script_font_scale_devtools`) waits, after
+  inside it. The smoke form of pwa#207 (`build_smoke_test_script_font_scale_devtools`) waits, after
   `sys.boot_completed` and before the broadcast queue drains, until `adb shell am
   get-started-user-state 0` prints `RUNNING_UNLOCKED` (`ActivityManagerShellCommand`
   `get-started-user-state`, the state `UserController` reaches when the user is unlocked); the old
@@ -369,7 +364,7 @@ paths:
   each DevTools outcome as text (pwa#335, from quire#1141 where it died with `KeyError: 'value'` and the
   evidence lost the page's state): a protocol `error`, an exception with its `text` and `description`, a
   result with no `value` with its type and description, a reply with no result object, and a value. The
-  form `build_smoke_test_script_scaled_probes_named` writes it and `create_android_locked` calls it; the
+  form `build_smoke_test_script_scaled_probes_named` writes it (`create_android_locked` calls `..._completed`, the same text with the wait of pwa#357); the
   form before (`build_smoke_test_script_scaled_probes_printed`, which reads
   `answer['result']['result']['value']`) is kept byte for byte beside it for one published version,
   called by `tests/dynamic/smoke-compat`, and removed by the ticket filed with pwa#335.

@@ -10,15 +10,20 @@
 # tools' apt calls bounded (a
 # stalled apt-get is stopped and the next attempt runs, pwa#163) and their packages kept
 # between runs (a miss, a hit that asks the mirror for nothing, a cache of another libc6, a
-# damaged package, the key, pwa#227). The action's YAML (setup-node, the cache) can
+# damaged package, the key, pwa#227), and the AddressSanitizer build (a stand-in server: a
+# connection dropped and a body cut short are retried, a file with another SHA-256 is refused, pwa#236). The action's YAML (setup-node, the cache) can
 # only run in a workflow: the job of check.yml that uses it is that test.
-# usage: tests/e2e-setup/check.sh
+# usage: tests/e2e-setup/check.sh <the e2e-setup tool, tools/e2e-setup/dist/debug/e2e-setup>
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ACT=$(cd "$HERE/../../.github/actions/e2e-setup" && pwd)
+# the tool the action's steps call (tools/e2e-setup), built by the caller: the first argument
+TOOL=${1:?usage: tests/e2e-setup/check.sh <the e2e-setup tool>}
+TOOL=$(cd "$(dirname "$TOOL")" && pwd)/$(basename "$TOOL")
 TMP=$(mktemp -d)
 STUB_PID=
-cleanup() { [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true; rm -rf "$TMP"; }
+ASAN_STUB_PID=
+cleanup() { [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true; [ -z "$ASAN_STUB_PID" ] || kill "$ASAN_STUB_PID" 2>/dev/null || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $1"; shift; for f in "$@"; do echo "--- $f"; cat "$f"; done; exit 1; }
 export E2E_PAUSE_S=0 E2E_NPM_RETRY_MIN_MS=50 E2E_NPM_RETRY_MAX_MS=200
@@ -34,9 +39,9 @@ exit 0
 FAKE
 chmod +x "$TMP/bin/npm"
 echo '{"name":"p"}' > "$TMP/p1/package.json"; echo '{}' > "$TMP/p1/package-lock.json"
-fake() { # <fails> <message> -> runs npm-ci.sh in p1
+fake() { # <fails> <message> -> runs npm-ci in p1
   rm -f "$TMP/count" "$TMP/count.args"
-  (cd "$TMP/p1" && PATH="$TMP/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_FAILS=$1 FAKE_MESSAGE=$2 "$ACT/npm-ci.sh") > "$TMP/out" 2>&1
+  (cd "$TMP/p1" && PATH="$TMP/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_FAILS=$1 FAKE_MESSAGE=$2 "$TOOL" npm-ci) > "$TMP/out" 2>&1
 }
 ECONN='npm error code ECONNRESET
 npm error network read ECONNRESET'
@@ -56,7 +61,7 @@ fake 1 'npm error code E503' || fail "E503 not retried" "$TMP/out"
 
 # --- no lock, no package.json
 mkdir "$TMP/p2"; echo '{}' > "$TMP/p2/package.json"
-(cd "$TMP/p2" && "$ACT/npm-ci.sh") > "$TMP/out" 2>&1 && fail "no lock passed" "$TMP/out"
+(cd "$TMP/p2" && "$TOOL" npm-ci) > "$TMP/out" 2>&1 && fail "no lock passed" "$TMP/out"
 grep -q 'no package-lock.json' "$TMP/out" || fail "the message of no lock" "$TMP/out"
 
 # --- the real npm against a registry that resets connections
@@ -68,14 +73,14 @@ if command -v npm >/dev/null && command -v node >/dev/null; then
   for _ in $(seq 50); do [ -s "$TMP/port" ] && break; sleep 0.1; done
   PORT=$(cat "$TMP/port")
   INTEG=sha512-$(openssl dgst -sha512 -binary "$TMP/tiny-1.0.0.tgz" | base64 -w0)
-  real() { # <resets> <dir> -> npm-ci.sh against the stub, in a fresh project
+  real() { # <resets> <dir> -> npm-ci against the stub, in a fresh project
     rm -rf "$2"; mkdir -p "$2"
     echo '{"name":"proj","version":"1.0.0","dependencies":{"tiny":"1.0.0"}}' > "$2/package.json"
     cat > "$2/package-lock.json" <<LOCK
 {"name":"proj","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"proj","version":"1.0.0","dependencies":{"tiny":"1.0.0"}},"node_modules/tiny":{"version":"1.0.0","resolved":"http://127.0.0.1:$PORT/tiny-1.0.0.tgz","integrity":"$INTEG"}}}
 LOCK
     curl -s "http://127.0.0.1:$PORT/__reset/$1" >/dev/null
-    (cd "$2" && npm_config_cache="$TMP/npmcache-$1" "$ACT/npm-ci.sh") > "$TMP/out" 2>&1
+    (cd "$2" && npm_config_cache="$TMP/npmcache-$1" "$TOOL" npm-ci) > "$TMP/out" 2>&1
   }
   # 3 resets: inside npm's own 5 retries, one npm ci
   real 3 "$TMP/r1" || fail "3 resets (npm's own retries)" "$TMP/out"
@@ -92,39 +97,48 @@ LOCK
   real 0 "$TMP/r4" || fail "the control install" "$TMP/out"
   echo '{"name":"proj","version":"1.0.0","dependencies":{"tiny":"2.0.0"}}' > "$TMP/r4/package.json"
   rm -rf "$TMP/r4/node_modules"
-  (cd "$TMP/r4" && npm_config_cache="$TMP/npmcache-0" "$ACT/npm-ci.sh") > "$TMP/out" 2>&1 && fail "a lock out of sync passed" "$TMP/out"
+  (cd "$TMP/r4" && npm_config_cache="$TMP/npmcache-0" "$TOOL" npm-ci) > "$TMP/out" 2>&1 && fail "a lock out of sync passed" "$TMP/out"
   grep -q 'not from the network' "$TMP/out" || fail "an out-of-sync lock was retried" "$TMP/out"
   grep -q "npm error code E" "$TMP/out" || fail "npm says no code for the mismatch" "$TMP/out"
 else
   echo "SKIP: the real npm against a faulting registry (no node or npm)"
 fi
 
-# --- the Playwright version: the minimum and the browsers' key
+# --- the Playwright version: the browsers' key (the minimum is gen-pwa test's, pwa#104, quire#645)
 pw() { # <dir> <version>
   mkdir -p "$1/node_modules/playwright-core"
   echo "{\"name\":\"playwright-core\",\"version\":\"$2\"}" > "$1/node_modules/playwright-core/package.json"
 }
-ver() { # <dir> <minimum> -> version.sh, outputs in <dir>/gh-out
+ver() { # <dir> -> the outputs in <dir>/gh-out, the environment in <dir>/gh-env
   rm -f "$1/gh-out" "$1/gh-env"
-  (cd "$1" && PLAYWRIGHT_MINIMUM=$2 BROWSERS_PATH=/tmp/br KEY_PREFIX=pb-Linux-X64- GITHUB_OUTPUT="$1/gh-out" GITHUB_ENV="$1/gh-env" "$ACT/playwright-version.sh") > "$TMP/out" 2>&1
+  (cd "$1" && BROWSERS_PATH=/tmp/br KEY_PREFIX=pb-Linux-X64- "$TOOL" playwright-version > "$1/gh-out" 2> "$TMP/out" \
+    && BROWSERS_PATH=/tmp/br "$TOOL" playwright-environment > "$1/gh-env" 2>> "$TMP/out")
 }
 mkdir "$TMP/a" "$TMP/b" "$TMP/c"
 pw "$TMP/a" 1.58.2; pw "$TMP/b" 1.58.2; pw "$TMP/c" 1.57.0
 echo 'console.log("app a")' > "$TMP/a/app.js"; echo 'console.log("app b, other")' > "$TMP/b/app.js"
-ver "$TMP/a" 1.58 || fail "1.58.2 against 1.58" "$TMP/out"
-ver "$TMP/b" 1.58 || fail "1.58.2 against 1.58 (b)" "$TMP/out"
+ver "$TMP/a" || fail "1.58.2" "$TMP/out"
+ver "$TMP/b" || fail "1.58.2 (b)" "$TMP/out"
 cmp -s "$TMP/a/gh-out" "$TMP/b/gh-out" || fail "the key changed with the app" "$TMP/a/gh-out" "$TMP/b/gh-out"
+grep -q '^version=1.58.2$' "$TMP/a/gh-out" || fail "the version" "$TMP/a/gh-out"
+grep -q '^browsers=/tmp/br$' "$TMP/a/gh-out" || fail "the directory" "$TMP/a/gh-out"
 grep -q '^browsers-key=pb-Linux-X64-1.58.2$' "$TMP/a/gh-out" || fail "the key" "$TMP/a/gh-out"
 grep -q '^PLAYWRIGHT_BROWSERS_PATH=/tmp/br$' "$TMP/a/gh-env" || fail "the env" "$TMP/a/gh-env"
-ver "$TMP/c" "" || fail "no minimum" "$TMP/out"
+ver "$TMP/c" || fail "1.57.0 (no minimum here)" "$TMP/out"
 grep -q '^browsers-key=pb-Linux-X64-1.57.0$' "$TMP/c/gh-out" || fail "the key moves with the version" "$TMP/c/gh-out"
-ver "$TMP/c" 1.58 && fail "1.57.0 passed against 1.58" "$TMP/out"
-grep -q 'installs Playwright 1.57.0, older than the 1.58' "$TMP/out" || fail "the message of a version too old" "$TMP/out"
-pw "$TMP/c" 1.100.0; ver "$TMP/c" 1.58 || fail "1.100.0 (a numeric, not a text, order)" "$TMP/out"
-pw "$TMP/c" 1.58.0; ver "$TMP/c" 1.58 || fail "1.58.0 against 1.58" "$TMP/out"
-mkdir "$TMP/d"; ver "$TMP/d" 1.58 && fail "no playwright-core passed" "$TMP/out"
-grep -q 'playwright-core is not there' "$TMP/out" || fail "the message of no Playwright" "$TMP/out"
-ver "$TMP/a" 1.x && fail "a bad minimum passed" "$TMP/out"
+pw "$TMP/c" 1.59.0-alpha-1756; ver "$TMP/c" || fail "a pre-release" "$TMP/out"
+grep -q '^browsers-key=pb-Linux-X64-1.59.0-alpha-1756$' "$TMP/c/gh-out" || fail "the key of a pre-release" "$TMP/c/gh-out"
+mkdir "$TMP/d"; ver "$TMP/d" && fail "no playwright-core passed" "$TMP/out"
+grep -q 'playwright-core is not there' "$TMP/d/gh-out" "$TMP/out" || fail "the message of no Playwright" "$TMP/out"
+# a version that is not one, or that would add a line to the outputs, is refused and prints no output
+for bad in 'x' '1.58' '1.58.0\nevil=1' '1 .2.3'; do
+  mkdir -p "$TMP/g/node_modules/playwright-core"
+  printf '{"version":"%s"}' "$bad" > "$TMP/g/node_modules/playwright-core/package.json"
+  ver "$TMP/g" && fail "version '$bad' passed" "$TMP/g/gh-out"
+  [ ! -s "$TMP/g/gh-out" ] || fail "output for version '$bad'" "$TMP/g/gh-out"
+done
+printf '{"name":"x"}' > "$TMP/g/node_modules/playwright-core/package.json"; ver "$TMP/g" && fail "no version member passed" "$TMP/g/gh-out"
+printf 'not json' > "$TMP/g/node_modules/playwright-core/package.json"; ver "$TMP/g" && fail "not JSON passed" "$TMP/g/gh-out"
 
 # --- the browsers: installed into the directory, retried
 mkdir -p "$TMP/e/node_modules/.bin"
@@ -137,12 +151,12 @@ mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium_headless_shell-1"
 FAKE
 chmod +x "$TMP/e/node_modules/.bin/playwright"
 rm -f "$TMP/count" "$TMP/count.args"
-(cd "$TMP/e" && FAKE_COUNT="$TMP/count" FAKE_FAILS=2 PLAYWRIGHT_BROWSERS_PATH="$TMP/br/ms" "$ACT/browsers.sh") > "$TMP/out" 2>&1 || fail "the browsers install, 2 drops" "$TMP/out"
+(cd "$TMP/e" && FAKE_COUNT="$TMP/count" FAKE_FAILS=2 PLAYWRIGHT_BROWSERS_PATH="$TMP/br/ms" "$TOOL" browsers) > "$TMP/out" 2>&1 || fail "the browsers install, 2 drops" "$TMP/out"
 [ -d "$TMP/br/ms/chromium_headless_shell-1" ] || fail "no browsers directory"
 [ "$(cat "$TMP/count")" = 3 ] || fail "the install ran $(cat "$TMP/count") times"
 grep -q "^install chromium in $TMP/br/ms$" "$TMP/count.args" || fail "install's arguments" "$TMP/count.args"
 
-# --- retry.sh: sdkmanager's repository index cut short is a download failure (pwa#169)
+# --- retry: sdkmanager's repository index cut short is a download failure (pwa#169)
 cat > "$TMP/index-cut" <<'FAKE'
 #!/bin/sh
 n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$FAKE_COUNT"
@@ -158,7 +172,7 @@ FAKE
 chmod +x "$TMP/index-cut"
 rm -f "$TMP/count"
 (E2E_ATTEMPTS=3 E2E_PAUSE_S=0 FAKE_COUNT="$TMP/count"; export E2E_ATTEMPTS E2E_PAUSE_S FAKE_COUNT
- . "$ACT/retry.sh"; retry "the SDK packages" "$TMP/index-cut") > "$TMP/out" 2>&1 \
+ "$TOOL" retry "the SDK packages" "$TMP/index-cut") > "$TMP/out" 2>&1 \
   || fail "a repository index cut short was not retried" "$TMP/out"
 [ "$(cat "$TMP/count")" = 2 ] || fail "the index case ran $(cat "$TMP/count") times, not 2"
 grep -q 'the download failed (try 1 of 3)' "$TMP/out" \
@@ -419,5 +433,61 @@ grep -qE '^job took 10[0-9] s$' "$TMP/took" || fail "the seconds from JOB_TOOK_S
 # the action starts the clock and puts the script on PATH; android.yml has the line in each of its 3 jobs
 grep -q 'JOB_TOOK_START=' "$ACT/action.yml" || fail "e2e-setup does not start the clock"
 [ "$(grep -c 'echo "job took ' "$HERE/../../.github/workflows/android.yml")" = 3 ] || fail "android.yml does not print the line in each of its jobs"
+
+# --- the AddressSanitizer build (pwa#236): a stand-in server that drops connections and cuts the body short
+mkdir -p "$TMP/asan-src/locales"
+printf '#!/bin/sh\necho chrome\n' > "$TMP/asan-src/chrome"; chmod +x "$TMP/asan-src/chrome"
+for f in resources.pak icudtl.dat snapshot.bin libEGL.so libvulkan.so.1 locales/en-US.pak chrome_crashpad_handler vk_swiftshader_icd.json unwanted.txt; do
+  head -c 200000 /dev/urandom > "$TMP/asan-src/$f"
+done
+(cd "$TMP/asan-src" && zip -q -r "$TMP/asan.zip" .)
+ASAN_HASH=$(sha256sum "$TMP/asan.zip" | cut -d' ' -f1)
+node "$HERE/registry-stub.js" "$TMP/asan.zip" > "$TMP/asan-port" &
+ASAN_STUB_PID=$!
+for _ in $(seq 50); do [ -s "$TMP/asan-port" ] && break; sleep 0.1; done
+ASAN_PORT=$(cat "$TMP/asan-port")
+# sudo and apt-get are the runner's: a stand-in sudo says what it was asked
+cat > "$TMP/bin/sudo" <<'FAKE'
+#!/bin/sh
+echo "sudo $*" >> "$FAKE_SUDO"
+FAKE
+chmod +x "$TMP/bin/sudo"
+asan() { # <fault> <count> <sha256> -> the tool against the stub, in a fresh directory $TMP/asan-run
+  rm -rf "$TMP/asan-run"; mkdir -p "$TMP/asan-run"; rm -f "$TMP/sudo.args"
+  curl -s "http://127.0.0.1:$ASAN_PORT/__reset/0" >/dev/null; curl -s "http://127.0.0.1:$ASAN_PORT/__truncate/0" >/dev/null
+  curl -s "http://127.0.0.1:$ASAN_PORT/__$1/$2" >/dev/null
+  (cd "$TMP/asan-run" && PATH="$TMP/bin:$PATH" FAKE_SUDO="$TMP/sudo.args" ASAN_URL="http://127.0.0.1:$ASAN_PORT/asan.zip" \
+    ASAN_SHA256=$3 ASAN_DIR="$TMP/asan-run/asan" "$TOOL" asan) > "$TMP/out" 2>&1
+}
+asan reset 0 "$ASAN_HASH" || fail "the AddressSanitizer build was not installed" "$TMP/out"
+grep -qx "browser=$TMP/asan-run/asan/chrome" "$TMP/out" || fail "the browser line" "$TMP/out"
+[ -x "$TMP/asan-run/asan/chrome" ] || fail "chrome was not unpacked"
+for f in resources.pak icudtl.dat snapshot.bin libEGL.so libvulkan.so.1 locales/en-US.pak chrome_crashpad_handler vk_swiftshader_icd.json; do
+  [ -f "$TMP/asan-run/asan/$f" ] || fail "$f was not unpacked" "$TMP/out"
+done
+[ ! -e "$TMP/asan-run/asan/unwanted.txt" ] || fail "a file the browser does not need was unpacked"
+[ ! -e "$TMP/asan-run/asan.zip" ] || fail "the zip was kept"
+grep -q 'libpci3' "$TMP/sudo.args" || fail "libpci3 was not installed" "$TMP/sudo.args"
+# a dropped connection and a body cut short are tried again, as retry tries again
+asan reset 2 "$ASAN_HASH" || fail "two dropped connections were not retried" "$TMP/out"
+grep -q 'AddressSanitizer download: the download failed (try 1 of 3)' "$TMP/out" || fail "the warning of a dropped connection" "$TMP/out"
+[ "$(curl -s "http://127.0.0.1:$ASAN_PORT/__count")" = 3 ] || fail "requests seen after two resets: $(curl -s "http://127.0.0.1:$ASAN_PORT/__count"), not 3"
+asan truncate 2 "$ASAN_HASH" || fail "two cut-short downloads were not retried" "$TMP/out"
+grep -q 'AddressSanitizer download: the download failed (try 2 of 3)' "$TMP/out" || fail "the warning of a cut-short download" "$TMP/out"
+grep -q 'curl: (18)' "$TMP/out" || fail "curl did not say the body was cut short" "$TMP/out"
+[ -x "$TMP/asan-run/asan/chrome" ] || fail "chrome was not unpacked after a cut-short download"
+# a body cut short for ever: three tries, said
+asan truncate 1000 "$ASAN_HASH" && fail "endless cut-short downloads passed" "$TMP/out"
+grep -q 'AddressSanitizer download failed 3 times on a download' "$TMP/out" || fail "the message of exhausted tries" "$TMP/out"
+[ ! -e "$TMP/asan-run/asan" ] || fail "something was unpacked from a download that never finished"
+# a file with another SHA-256 is refused and said, with the hash it has, and nothing is unpacked or installed
+asan reset 0 "$(printf '0%.0s' $(seq 64))" && fail "a file with the wrong SHA-256 was accepted" "$TMP/out"
+grep -q "$ASAN_HASH  $TMP/asan-run/asan.zip" "$TMP/out" || fail "the hash of the file is not shown" "$TMP/out"
+grep -q 'is not the pinned ASAN_SHA256' "$TMP/out" || fail "the refusal is not said" "$TMP/out"
+[ ! -e "$TMP/asan-run/asan" ] || fail "a refused file was unpacked"
+[ ! -e "$TMP/sudo.args" ] || fail "a refused file's libraries were installed" "$TMP/sudo.args"
+# the three variables are required
+(cd "$TMP" && ASAN_SHA256=$ASAN_HASH ASAN_DIR="$TMP/x" "$TOOL" asan) > "$TMP/out" 2>&1 && fail "no ASAN_URL passed" "$TMP/out"
+grep -q 'ASAN_URL, ASAN_SHA256 and ASAN_DIR are all required' "$TMP/out" || fail "the message of a missing variable" "$TMP/out"
 
 echo "e2e-setup: all checks passed"
