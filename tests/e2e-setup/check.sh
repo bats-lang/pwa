@@ -337,6 +337,12 @@ grep -q 'installed=yes' "$TMP/out" || fail "gdb not installed when only libc6-db
 if (export FAKE_FAIL=libc6-dbg; stall 0 "$TMP/f/debs-fail-in-index"); then fail "stall-tools.sh passed with libc6-dbg failing" "$TMP/out"; fi
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "a failure that is no miss updated the index again" "$TMP/count.args"
 ! grep -q 'is not in the index' "$TMP/out" || fail "a failure that is no miss said a miss" "$TMP/out"
+# two groups end with apt's 100 (libc6-dbg not in the index, rr failing): one update in the run, not one a group;
+# count.args holds gdb's download, the update and gdb's install (3: the fake's 100s exit before they are counted)
+if (export FAKE_MISSING=1 FAKE_FAIL=rr FAKE_INDEX=2.39-0ubuntu9; stall 0 "$TMP/f/debs-two-100"); then fail "stall-tools.sh passed with libc6-dbg and rr failing" "$TMP/out"; fi
+[ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "two groups failing with 100 updated the index more than once" "$TMP/count.args"
+[ "$(wc -l < "$TMP/count.args")" = 3 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 3" "$TMP/count.args"
+grep -q '^::error::rr could not be installed: apt-get failed with status 100$' "$TMP/out" || fail "rr not named as failed" "$TMP/out"
 
 # a miss: the mirror is asked for each of the 5 packages once, and they are kept
 stall 0 "$TMP/f/cache" || fail "a miss" "$TMP/out"
