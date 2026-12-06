@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-#   stall-tools.sh key      updates apt's index, resolves the packages, and writes
-#                           `key=<cache key>` (names their versions) to $GITHUB_OUTPUT
+#   stall-tools.sh key      resolves the packages from the index the runner image has
+#                           (no network), and writes `key=<cache key>` (names their
+#                           versions) to $GITHUB_OUTPUT
 #   stall-tools.sh install  installs them, the .debs coming from $STALL_DEBS_DIR
 #                           (what actions/cache restored) when they are there
 # Install the stall capture's native tools (quire#575, #591): gdb for a frozen
@@ -90,26 +91,24 @@ deb_names() {
 libc_version=$(dpkg-query -W -f='${Version}' libc6)
 
 # libc6-dbg of the installed libc6 is the first choice. Covers quire#1122: the runner's index no longer has that
-# version ("E: Version '2.39-0ubuntu8.9' for 'libc6-dbg' was not found"), which every retry repeats, so after a miss
-# the index is updated once and the exact request made once more; a miss after that is an `::error::` naming the
-# version asked and the ones the index has, and fails the step (libc6 is never upgraded in the middle of a job).
+# version ("E: Version '2.39-0ubuntu8.9' for 'libc6-dbg' was not found"); a miss `fetched` does not mend is an
+# `::error::` naming the version asked and the ones the index has, and fails the step (libc6 is never upgraded in
+# the middle of a job).
 libc_dbg_request="libc6-dbg=$libc_version"
 index_versions() { apt-cache madison libc6-dbg | awk -F'|' '{gsub(/ /, "", $2); print $2}' | paste -sd' ' -; }
 libc_dbg_fetched() {
   fetched "libc6-dbg" --no-upgrade "$libc_dbg_request" && return 0
   case " $(index_versions) " in *" $libc_version "*) return 1 ;; esac
-  echo "::warning::$libc_dbg_request is not in the index (it has: $(index_versions)); updating the index once"
-  attempt "apt-get update" update -q && fetched "libc6-dbg" --no-upgrade "$libc_dbg_request" && return 0
   echo "::error::$libc_dbg_request was asked for and is not in the index after an update (it has: $(index_versions))"
   return 1
 }
 
-# prepare: the index updated once and the packages resolved into $state/expected;
-# libc6-dbg of exactly the installed libc6, never an upgrade of libc6 in the middle of a job
+# prepare: the packages resolved into $state/expected by `apt-get -s install`, which reads the lists
+# the runner image has and asks no mirror (pwa#360); libc6-dbg of exactly the installed libc6, never an
+# upgrade of libc6 in the middle of a job
 prepare() {
   [ ! -f "$state/prepared" ] || return 0
   rm -rf "$state"; mkdir -p "$state"
-  attempt "apt-get update" update -q || return 1
   {
     apt_bounded -s install -y -q gdb elfutils 2>/dev/null | deb_names
     apt_bounded -s install -y -q --no-upgrade "$libc_dbg_request" 2>/dev/null | deb_names
@@ -119,20 +118,28 @@ prepare() {
 }
 
 # fetched <label> <apt-get install arguments...>: the .debs into apt's archives (a hit
-# finds them there and asks the mirror for nothing), up to $attempts bounded calls
-fetched() { label=$1; shift; attempt "$label" install -y -q --download-only "$@"; }
+# finds them there and asks the mirror for nothing), up to $attempts bounded calls. The one place
+# an `apt-get update` runs (pwa#360): once per run of the script, when the last call ended with apt's
+# own error, status 100 (a version or file that the image's index, older than the mirror's, names and
+# the mirror no longer has: quire#1122, a 404), and the calls are then made once more. A call the hang
+# guard stopped (124, 137) is a mirror that does not answer, which an update would wait on as well, so
+# it updates nothing.
+updated=no
+fetched() {
+  label=$1; shift
+  attempt "$label" install -y -q --download-only "$@" && return 0
+  [ "$updated" = no ] && [ "$last_status" = 100 ] || return 1
+  updated=yes
+  attempt "apt-get update" update -q && attempt "$label" install -y -q --download-only "$@"
+}
 
 case ${1:-} in
   key)
     : "${GITHUB_OUTPUT:?the step output file}"
-    if prepare; then
-      names=$(wc -l < "$state/expected" | tr -d ' ')
-      sum=$(sha256sum < "$state/expected" | cut -c1-16)
-      echo "key=stall-tools-${RUNNER_OS:-linux}-${RUNNER_ARCH:-x64}-libc6-$libc_version-$names-$sum" >> "$GITHUB_OUTPUT"
-    else
-      # nothing to name: a key no later run looks for, so nothing is restored and a miss is saved harmlessly
-      echo "key=stall-tools-unresolved-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}-${GITHUB_JOB:-job}" >> "$GITHUB_OUTPUT"
-    fi
+    prepare
+    names=$(wc -l < "$state/expected" | tr -d ' ')
+    sum=$(sha256sum < "$state/expected" | cut -c1-16)
+    echo "key=stall-tools-${RUNNER_OS:-linux}-${RUNNER_ARCH:-x64}-libc6-$libc_version-$names-$sum" >> "$GITHUB_OUTPUT"
     exit 0
     ;;
   install) ;;
@@ -144,35 +151,31 @@ esac
 
 debs=${STALL_DEBS_DIR:?the directory of the cached .debs}
 installed=no
-if prepare; then
-  total=0; cached=0
-  while IFS= read -r deb; do
-    total=$((total + 1))
-    if [ -f "$debs/$deb" ]; then cached=$((cached + 1)); sudo cp -f "$debs/$deb" "$archives/$deb"; fi
-  done < "$state/expected"
-  echo "Stall tools: $cached of $total packages restored from the cache"
-  fetch_gdb=no; fetch_libc=no; fetch_rr=no
-  if fetched "gdb, elfutils" gdb elfutils; then fetch_gdb=yes; else tool_failed gdb elfutils; fi
-  if libc_dbg_fetched; then fetch_libc=yes; else tool_failed libc6-dbg; fi
-  if fetched "rr" rr; then fetch_rr=yes; else tool_failed rr; fi
-  # the cache holds exactly the resolved packages, or nothing
-  if [ "$cached" != "$total" ] && [ "$fetch_gdb$fetch_libc$fetch_rr" = yesyesyes ]; then
-    rm -rf "$debs"; mkdir -p "$debs"
-    while IFS= read -r deb; do cp -f "$archives/$deb" "$debs/$deb" || { rm -rf "$debs"; break; }; done < "$state/expected"
-  fi
-  if [ "$fetch_gdb" = yes ]; then
-    if attempt "gdb, elfutils" install -y -q gdb elfutils; then installed=yes; else tool_failed gdb elfutils; fi
-  fi
-  if [ "$fetch_libc" = yes ]; then
-    attempt "libc6-dbg" install -y -q --no-upgrade "$libc_dbg_request" || tool_failed libc6-dbg
-  fi
-  # rr is its own install: a package that is missing must not take gdb with it
-  if [ "$fetch_rr" = yes ]; then
-    attempt "rr" install -y -q rr || tool_failed rr
-  fi
-else
-  # the index could not be updated: none of the four can be installed
-  tool_failed gdb elfutils libc6-dbg rr
+prepare
+total=0; cached=0
+while IFS= read -r deb; do
+  total=$((total + 1))
+  if [ -f "$debs/$deb" ]; then cached=$((cached + 1)); sudo cp -f "$debs/$deb" "$archives/$deb"; fi
+done < "$state/expected"
+echo "Stall tools: $cached of $total packages restored from the cache"
+fetch_gdb=no; fetch_libc=no; fetch_rr=no
+if fetched "gdb, elfutils" gdb elfutils; then fetch_gdb=yes; else tool_failed gdb elfutils; fi
+if libc_dbg_fetched; then fetch_libc=yes; else tool_failed libc6-dbg; fi
+if fetched "rr" rr; then fetch_rr=yes; else tool_failed rr; fi
+# the cache holds exactly the resolved packages, or nothing
+if [ "$cached" != "$total" ] && [ "$fetch_gdb$fetch_libc$fetch_rr" = yesyesyes ]; then
+  rm -rf "$debs"; mkdir -p "$debs"
+  while IFS= read -r deb; do cp -f "$archives/$deb" "$debs/$deb" || { rm -rf "$debs"; break; }; done < "$state/expected"
+fi
+if [ "$fetch_gdb" = yes ]; then
+  if attempt "gdb, elfutils" install -y -q gdb elfutils; then installed=yes; else tool_failed gdb elfutils; fi
+fi
+if [ "$fetch_libc" = yes ]; then
+  attempt "libc6-dbg" install -y -q --no-upgrade "$libc_dbg_request" || tool_failed libc6-dbg
+fi
+# rr is its own install: a package that is missing must not take gdb with it
+if [ "$fetch_rr" = yes ]; then
+  attempt "rr" install -y -q rr || tool_failed rr
 fi
 echo "Install gdb: installed=$installed after $(( $(date +%s) - started )) s"
 [ "$failed" = no ] || exit 1
