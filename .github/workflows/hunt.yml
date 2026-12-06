@@ -1,6 +1,6 @@
 # Hunts a rare hang: runs an app's command (its e2e group, say) in N fresh jobs, each on a new
 # runner with its own setup, and says which jobs hung (bats-lang/pwa#235, piece 6 of
-# bats-lang/pwa#132; area keyword: hunt, .claude/rules/e2e-setup.md). Called as android.yml is:
+# bats-lang/pwa#132; area keyword: hunt, tools/hunt/src/bin/hunt.bats). Called as android.yml is:
 #
 #   hunt:
 #     uses: bats-lang/pwa/.github/workflows/hunt.yml@<commit>

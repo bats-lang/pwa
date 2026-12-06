@@ -79,11 +79,12 @@ jobs:
         run: (cd tools/e2e-setup && bats build --only debug --only native --repository $HOME/repository)
 
       # The tool the hunt workflow plans, runs and reads its jobs with (bats-lang/pwa#235; area: hunt),
-      # against fixtures of the jobs' results and commands that pass, fail, hang and kill their timeout
+      # its tests (tools/hunt/src/hunt_tests.bats) against the fixtures of the jobs' results in
+      # tests/hunt and commands that pass, fail, hang and kill their timeout
       - name: hunt tool
         run: |
           (cd tools/hunt && bats build --only debug --only native --repository $HOME/repository)
-          tests/hunt/check.sh tools/hunt/dist/debug/hunt
+          (cd tools/hunt && bats test --repository $HOME/repository)
 
       - name: Upload library to local repository
         run: bats upload --repository $HOME/repository

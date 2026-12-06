@@ -3,8 +3,8 @@
    N fresh jobs, and this tool plans the jobs, runs the command in one with a
    time limit and writes down how it ended, and reads the N results back into a
    summary that says which jobs hung. CI tooling: nothing here belongs to what
-   pwa generates or to what the app runs. Area keyword: hunt
-   (.claude/rules/e2e-setup.md).
+   pwa generates or to what the app runs. Area keyword: hunt; its tests are
+   tools/hunt/src/hunt_tests.bats.
 
    hunt plan SHARDS
    hunt run RESULT LIMIT PROGRAM [ARGUMENT...]

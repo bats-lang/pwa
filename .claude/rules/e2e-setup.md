@@ -3,9 +3,6 @@ paths:
   - .github/actions/e2e-setup/**
   - tools/e2e-setup/**
   - tests/e2e-setup/**
-  - .github/workflows/hunt.yml
-  - tools/hunt/**
-  - tests/hunt/**
 ---
 
 # The e2e setup action (quire#637)
@@ -231,45 +228,3 @@ Non-bats code of ours needs the avenue it exhausted. Searched, 2026-10-26:
 * **Playwright's own install of these fonts** (`playwright install --with-deps`, `nativeDeps.js`): it runs `apt-get install` for the whole Ubuntu 24.04 list (dozens of packages, not one 3.5 MB deb) through sudo and the same mirror, and has no cache or hash of ours; the browsers it downloads from its own CDN bundle no CJK font. `e2e-setup` runs it without `--with-deps` on purpose (pwa#82's rule that nothing installs system packages).
 * **A bats test instead of `check.sh`**: the script runs in a runner step before bats is built (a composite action's steps are shell), so what it does cannot be bats; a bats test of it would spawn the same shell script with the same stand-ins and add a build of bats to a job that has none. `check.sh` is where the tool's `retry` and `npm-ci`, and `stall-tools.sh`, are already checked, run by the `check` job.
 * **The font in the repository** (3.5 MB of binary in git): rejected, a font file of third-party licence in the tree and in every clone, against a pinned hash of Ubuntu's own file.
-
-## The fresh-job hunt (pwa#235, piece 6 of pwa#132; keyword: hunt)
-
-A rare hang shows in one job of a hundred, so it is hunted by running the e2e command in N fresh jobs
-(each on a runner of its own, with its own setup) and asking which of them hung. quire had it as
-`hunt.yml` and `scripts/hunt.py` (quire#575, #736); `.github/workflows/hunt.yml` is the reusable form, so an
-app calls it by commit (`uses: bats-lang/pwa/.github/workflows/hunt.yml@<commit>`, as `android.yml` is called)
-and keeps no copy. It is CI tooling, the review kind "process, documentation or CI": it runs the caller's own
-command and changes nothing pwa generates or an app runs.
-
-* **What hung is the tool's word, not GitHub's.** Whether a step that timed out is reported as `cancelled`,
-  `failure` or `timed_out` is GitHub's to say, and a user's cancel looks the same, so no job's conclusion
-  is read. Each fresh job runs its command through `tools/hunt` (`hunt run RESULT LIMIT PROGRAM...`), a bats
-  binary that runs it under GNU timeout(1), used as it is (the process package has neither a clock nor a kill,
-  so the limit is timeout's), and writes one line to a file: `passed`, `failed N`, `signaled N` (a signal ended
-  the timeout itself), `hung` (timeout's status 124, the limit ended the command; a command that exits 124 on
-  its own reads as hung) or `unknown` (the command could not be started or waited for). The file is uploaded as
-  the artifact `hunt-result-I`; a job that is cut off before it writes one (the runner is lost, or
-  `job-timeout-minutes` ends it) has no artifact and is "no result", a case of its own. `hunt summary` and
-  `hunt counts` read `hunt-results/hunt-result-I/hunt-result.txt` for I from 1 to the number of jobs; a text
-  that is none of the five lines is "unexpected result", with its first line made printable, never folded
-  into another case. `hunt plan N` prints the matrix, so no shell counts.
-* **The workflow's steps** each call one thing: the tool built once from the workflow's own commit
-  (`job.workflow_sha`, pwa's pins, as `android.yml` builds the SDK pins tool) and handed to the jobs as an
-  artifact; the e2e-setup action of the same commit (`e2e-setup: true`); `bash -c` of the caller's `prepare` and
-  `command` (the caller's own text, passed in the environment so it is never put into the script); the tool.
-  `bash -c` is the one third-party tool used as it is that runs a command line given as text; there is no avenue
-  in bats for that, the process package spawns an argument list. The jobs' count is an input from 1 to 64, the
-  most of one jobs listing, and `HUNT_JOB` (1 to the count) is set for `prepare` and `command`.
-* **The outcome is the workflow's outputs** (`passed`, `failed`, `signaled`, `hung`, `unknown`, `missing`,
-  `unexpected`: counts) and the job summary, one line for each job. The last job fails when a job did not pass,
-  so a hunt that found something is red; `fail-on-finding: false` reports it in the outputs only.
-* **Tests.** `tests/hunt/check.sh` drives the built tool: the summary and the counts of three fixtures of
-  results (`tests/hunt/results`: every job passed, one hung, and one of each kind with a job whose artifact is
-  not there and five texts that are no result) against the text they must give (`tests/hunt/expected`); the
-  line `run` writes for a command that passes, exits 7, is not found, hangs, exits 124, kills its timeout,
-  gets its arguments with spaces intact and cannot be started (no PATH), and a result file that cannot be
-  written; the matrix; and each refused argument. Shell, since it drives a built binary against files
-  (`tests/queue-passed/check.sh` is the precedent). The workflow itself is called from `check.yml` by its own
-  file (a commit cannot name itself): `hunt-passing` (three jobs that pass) and `hunt-mixed` (one that passes,
-  one that hangs under a 5 s limit, one that exits 7), and `hunt-outcomes` compares the outputs of both with
-  one `test` each.
