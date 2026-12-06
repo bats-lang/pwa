@@ -291,8 +291,8 @@ grep -q 'installed=yes' "$TMP/out" || fail "the next attempt did not install" "$
 [ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 ' "$TMP/count.args")" = 7 ] || fail "an apt call without apt's own bounds" "$TMP/count.args"
 grep -q 'install -y -q --no-upgrade libc6-dbg=2.39-0ubuntu8$' "$TMP/count.args" || fail "libc6-dbg is not pinned to the installed libc6" "$TMP/count.args"
 ! grep -q '::error::' "$TMP/out" || fail "an installer that succeeds said an error" "$TMP/out"
-# every call stalls: three tries of each of the 3 downloads and no update (the hang guard's 124 is a mirror
-# that does not answer, which an update would wait on too), then the step fails (pwa#291), naming each of the 4 tools
+# every call stalls: three tries of each of the 3 downloads (9 calls) and no update (pwa#360), then the step
+# fails (pwa#291), naming each of the 4 tools
 if stall 1000 "$TMP/f/debs2"; then fail "stall-tools.sh passed when every call stalled" "$TMP/out"; fi
 grep -q 'installed=no' "$TMP/out" || fail "installed=no not said" "$TMP/out"
 for tool in gdb elfutils libc6-dbg rr; do
