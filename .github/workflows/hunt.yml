@@ -14,12 +14,16 @@
 # e2e-setup action (e2e-setup: true), runs `prepare` once (a build, say) and then `command`
 # under GNU timeout(1) with `limit` (the tool's `hunt run`, tools/hunt). How the command ended is
 # written down by the tool, never read from GitHub's answer for the job: passed, failed N,
-# signaled N, hung (the limit ended it) or unknown, uploaded as the artifact hunt-result-I. A job
+# signaled N, hung (the limit ended it) or unknown, uploaded as the artifact hunt-K-result-I. A job
 # that does not even get to write it (the runner was lost, `job-timeout-minutes` ended it)
 # is a job with "no result". The last job reads the results back (the tool's `summary` and
 # `counts`), writes the job summary naming each job's outcome, and gives the counts as outputs;
 # it fails when a job did not pass, unless fail-on-finding is false (the pull request's own scratch
 # caller, which hangs on purpose, says so).
+#
+# Artifacts are the run's, shared by every call of this workflow in it (check.yml calls it twice), so
+# each call's names carry K, the check run id of its own tool job (job.check_run_id): hunt-tool-K and
+# hunt-K-result-I. Without it a call read another's results (pwa#345's hunt-passing read hunt-mixed's).
 #
 # The tool is built from this workflow's own commit (job.workflow_sha), with pwa's pins, as
 # android.yml builds the SDK pins tool. The workflow runs no JS of pwa's and changes nothing
@@ -110,6 +114,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      key: ${{ job.check_run_id }}
     steps:
       - name: Get the tool's source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,7 +150,7 @@ jobs:
       - name: Hand the tool to the jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hunt-tool
+          name: hunt-tool-${{ job.check_run_id }}
           path: pwa/tools/hunt/dist/release/hunt
           retention-days: 1
           if-no-files-found: error
@@ -187,11 +192,18 @@ jobs:
       - name: Get the tool
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: hunt-tool
+          name: hunt-tool-${{ needs.tool.outputs.key }}
           path: hunt-tool
 
       - name: Make the tool runnable
         run: chmod +x hunt-tool/hunt
+
+      # The result is uploaded in a directory of its job's name, so the summary's download of all
+      # of them into one directory lays them out as the tool reads them
+      - name: Make the result's directory
+        env:
+          HUNT_DIRECTORY: ${{ runner.temp }}/hunt-out/hunt-result-${{ matrix.job }}
+        run: mkdir -p "$HUNT_DIRECTORY"
 
       - name: Prepare
         if: inputs.prepare != ''
@@ -206,15 +218,15 @@ jobs:
           HUNT_COMMAND: ${{ inputs.command }}
           HUNT_JOB: ${{ matrix.job }}
           HUNT_LIMIT: ${{ inputs.limit }}
-          HUNT_RESULT: ${{ runner.temp }}/hunt-result.txt
+          HUNT_RESULT: ${{ runner.temp }}/hunt-out/hunt-result-${{ matrix.job }}/hunt-result.txt
         run: hunt-tool/hunt run "$HUNT_RESULT" "$HUNT_LIMIT" bash -c "$HUNT_COMMAND"
 
       - name: Keep the result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hunt-result-${{ matrix.job }}
-          path: ${{ runner.temp }}/hunt-result.txt
+          name: hunt-${{ needs.tool.outputs.key }}-result-${{ matrix.job }}
+          path: ${{ runner.temp }}/hunt-out
           retention-days: 7
           if-no-files-found: ignore
 
@@ -235,18 +247,20 @@ jobs:
       - name: Get the tool
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: hunt-tool
+          name: hunt-tool-${{ needs.tool.outputs.key }}
           path: hunt-tool
 
       - name: Make the tool runnable
         run: chmod +x hunt-tool/hunt
 
-      # An artifact for each job, in a directory of its own name: hunt-results/hunt-result-I/hunt-result.txt
+      # This call's artifacts, each holding hunt-result-I/hunt-result.txt, merged into one
+      # directory: hunt-results/hunt-result-I/hunt-result.txt
       - name: Get the results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: hunt-result-*
+          pattern: hunt-${{ needs.tool.outputs.key }}-result-*
           path: hunt-results
+          merge-multiple: true
 
       - name: Count the outcomes
         id: counts

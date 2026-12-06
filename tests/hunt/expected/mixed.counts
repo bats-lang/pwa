@@ -1,7 +1,7 @@
 passed=1
 failed=1
 signaled=1
-hung=2
+hung=1
 unknown=1
 missing=1
 unexpected=5

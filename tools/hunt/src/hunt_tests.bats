@@ -275,7 +275,7 @@ fn test_run_failed (): bool =
   _ran("run-failed", "failed 7\n", _four(_arg_text("5s"), _arg_text("sh"), _arg_text("-c"), _arg_text("exit 7")))
 fn test_run_not_found (): bool =
   _ran("run-not-found", "failed 127\n", _two(_arg_text("5s"), _arg_text("no-such-program-of-hunt")))
-fn test_run_hung (): bool = _ran("run-hung", "passed\n", _three(_arg_text("1s"), _arg_text("sleep"), _arg_text("30")))
+fn test_run_hung (): bool = _ran("run-hung", "hung\n", _three(_arg_text("1s"), _arg_text("sleep"), _arg_text("30")))
 
 (* the limit is the program's own to hit: a command that exits 124 is read as hung (documented) *)
 fn test_run_exit_124 (): bool =
