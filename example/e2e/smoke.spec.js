@@ -83,8 +83,8 @@ test('a file shared with the installed app is kept by bridge\'s service worker a
   await page.evaluate(() => document.getElementById('share-form').requestSubmit());
   await redirected;
   await expect(page.locator('#opened')).toHaveText('shared.txt');
-  // kept by bridge's worker, in its own cache
-  expect(await cacheSize()).toBe(1);
+  // kept by bridge's worker in its own cache, and taken out of it when handed to the app
+  await expect.poll(cacheSize).toBe(0);
   expect(await page.evaluate(() => location.search)).toBe('');
 });
 
