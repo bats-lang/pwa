@@ -298,7 +298,7 @@ grep -q 'installed=no' "$TMP/out" || fail "installed=no not said" "$TMP/out"
 for tool in gdb elfutils libc6-dbg rr; do
   grep -q "^::error::$tool could not be installed: apt-get failed with status 124$" "$TMP/out" || fail "the missing $tool not said, with the status" "$TMP/out"
 done
-[ "$(grep -c ' update -q$' "$TMP/count.args")" = 3 ] || fail "the update was not tried 3 times, once" "$TMP/count.args"
+[ "$(grep -c ' update -q$' "$TMP/count.args")" = 3 ] || fail "the one update was not tried 3 times" "$TMP/count.args"
 # a tool that cannot be downloaded, or installed after its download, fails the step and names it with
 # apt's status (gdb and elfutils are one apt call, so both are named); the other tools are still tried
 for mode in FAKE_FAIL FAKE_FAIL_INSTALL; do
