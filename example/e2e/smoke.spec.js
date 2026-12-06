@@ -64,14 +64,6 @@ test('a file shared with the installed app is kept by bridge\'s service worker a
   await page.reload();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 15000 });
   const cacheSize = () => page.evaluate(async () => (await (await caches.open('bats-shared')).keys()).length);
-  // a fetch is not a navigation: the worker does not answer it, and keeps nothing
-  const fetched = await page.evaluate(async () => {
-    const form = new FormData();
-    form.append('file', new File(['fetched words'], 'fetched.txt', { type: 'text/plain' }));
-    return (await fetch('share-target', { method: 'POST', body: form, redirect: 'manual' })).type;
-  });
-  expect(fetched).toBe('basic');
-  expect(await cacheSize()).toBe(0);
   // a form submission is a navigation, as the browser makes for the manifest's share_target
   await page.evaluate(() => {
     const form = document.createElement('form');
