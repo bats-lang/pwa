@@ -140,8 +140,8 @@ mirror whose index files came at 10.1 MB/s a minute earlier; `Set up Node.js and
 Playwright` took 22 to 37 s in six groups and 631 s and 306 s in two. About 15 MB
 a job, so the packages are cached, not the index.
 
-Three steps, in this order: `stall-tools.sh key` (`apt-get update`, bounded as
-before, then `apt-get -s install` of the three groups, whose `Inst` lines name
+Three steps, in this order: `stall-tools.sh key` (no `apt-get update`:
+`apt-get -s install` of the three groups, from the image's own index, whose `Inst` lines name
 every package apt would fetch, dependencies the image lacks included; the key is
 `stall-tools-<os>-<arch>-libc6-<installed libc6>-<count>-<16 hex of the SHA-256 of
 the sorted name, version and architecture list>`, so it names the versions and the
@@ -153,8 +153,8 @@ the index and asks the mirror for nothing; for one it lacks or finds damaged it
 asks as before, bounded as before), writes the cache directory from the archives
 only when every group was fetched (a partial cache would stay under its key for
 ever), and then runs the three `apt-get install` calls as before from the
-archives. A key whose update failed is `stall-tools-unresolved-<run>-...`, which
-no other run looks for. Nothing is trusted from the key: a cached `.deb` that is
+archives. A group whose download fails all its tries updates the index once and
+is downloaded again. Nothing is trusted from the key: a cached `.deb` that is
 not on today's resolved list is not copied, and apt checks the rest against the
 index.
 
@@ -177,7 +177,7 @@ Research (2026-10-27), what the comparable setups do and what a hit costs:
   (size, SHA-256) before it uses it, which is what keeps an old cache from being
   installed. It is what this script uses, with `actions/cache` for the directory.
 
-A hit costs: the key step's `apt-get update` (index files, fast on the mirror above),
+A hit costs: no mirror in the key step,
 the restore of about 15 MB from GitHub's cache (same network as the runner, no
 throttled mirror), 5 `sudo cp` and the install from the archives. Not done: dpkg by
 hand (apt orders the unpack and runs the triggers), and the cache of the index
