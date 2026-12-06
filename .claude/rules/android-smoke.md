@@ -295,10 +295,10 @@ paths:
   no reason for it.
 * `check.yml` has a `workflow_dispatch` input `emulator-options`, handed to `android.yml`'s
   `emulator-extra-options` and added to the emulator's options (`-cores 1`).
-* The cause and the wait (pwa#207): `sys.boot_completed` is set by system_server before user 0 is
+* The wait (pwa#207, and not the whole cause: quire run 47175876643 passed it and was relaunched 0.7 s after system_server's user-completed event, which comes 5 s after the unlock, so `build_smoke_test_script_scaled_probes_completed` also waits for that event's log line, `check.sh` case 12, pwa#357): `sys.boot_completed` is set by system_server before user 0 is
   unlocked, and the unlock (`ssm.onCompletedEventUser-0_{|Unlocked|}_...`, the theme overlays
   SystemUI writes, the user-completed boot work) runs after it, so the first launch of 57.8 was
-  inside it. The newest smoke form (`build_smoke_test_script_font_scale_devtools`) waits, after
+  inside it. The smoke form of pwa#207 (`build_smoke_test_script_font_scale_devtools`) waits, after
   `sys.boot_completed` and before the broadcast queue drains, until `adb shell am
   get-started-user-state 0` prints `RUNNING_UNLOCKED` (`ActivityManagerShellCommand`
   `get-started-user-state`, the state `UserController` reaches when the user is unlocked); the old
@@ -364,7 +364,7 @@ paths:
   each DevTools outcome as text (pwa#335, from quire#1141 where it died with `KeyError: 'value'` and the
   evidence lost the page's state): a protocol `error`, an exception with its `text` and `description`, a
   result with no `value` with its type and description, a reply with no result object, and a value. The
-  form `build_smoke_test_script_scaled_probes_named` writes it and `create_android_locked` calls it; the
+  form `build_smoke_test_script_scaled_probes_named` writes it (`create_android_locked` calls `..._completed`, the same text with the wait of pwa#357); the
   form before (`build_smoke_test_script_scaled_probes_printed`, which reads
   `answer['result']['result']['value']`) is kept byte for byte beside it for one published version,
   called by `tests/dynamic/smoke-compat`, and removed by the ticket filed with pwa#335.

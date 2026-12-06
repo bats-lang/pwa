@@ -18,6 +18,7 @@
 staload TR = "./test_run.sats"
 staload SP = "./static_pages.sats"
 staload PV = "./public_values.sats"
+staload GW = "./gradle_wrapper.sats"
 
 (* ============================================================
    Builder-based API (generate file contents into builders)
@@ -209,13 +210,19 @@ staload PV = "./public_values.sats"
 #pub fn build_smoke_test_script_scaled_probes_printed {ni:nat | ni < 256}{n:nat | n + 20600 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 20600] $B.builder(m), app_id: string ni): void
 
-(* the newest form: build_smoke_test_script_scaled_probes_printed with the page-state script of the evidence naming each DevTools outcome (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value; the old form raised KeyError on a reply with no value. Its text is longer, so its bound is 21800. *)
+(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_completed, which waits for the user-completed event before the first launch (pwa#357); this keeps its type and its text, removed by pwa#358 *)
+(* a form: build_smoke_test_script_scaled_probes_printed with the page-state script of the evidence naming each DevTools outcome (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value; the old form raised KeyError on a reply with no value. Its text is longer, so its bound is 21800. *)
 #pub fn build_smoke_test_script_scaled_probes_named {ni:nat | ni < 256}{n:nat | n + 21800 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 21800] $B.builder(m), app_id: string ni): void
 
+(* the newest form: build_smoke_test_script_scaled_probes_named with a wait, after the user's unlock, for system_server's user-completed event, which relaunches an app that is launched before it (android-smoke, pwa#357). Its text is longer, so its bound is 22485. *)
+#pub fn build_smoke_test_script_scaled_probes_completed {ni:nat | ni < 256}{n:nat | n + 22485 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 22485] $B.builder(m), app_id: string ni): void
+
 (* Writes a Capacitor project in project_dir for the PWA in web_dir
    (relative to project_dir): capacitor.config.json, package.json,
-   android-release.gradle, MainActivity.java, intent-filters.xml,
+   android-release.gradle, gradle-wrapper.properties (the Gradle pwa pins,
+   keyword: gradle-wrapper), MainActivity.java, intent-filters.xml,
    backup-rules.xml and data-extraction-rules.xml (Auto Backup keeps
    bridge's backed-up files only), .nvmrc and .java-version (the Node and
    Java versions the build reads), build-android.sh and smoke-test.sh. Running build-android.sh (Node,
@@ -570,8 +577,8 @@ fn _android_script_min_sdk {k:pos | k < 1000}{n:nat | n + 1000 <= $B.BUILDER_CAP
 in end
 
 (* the script's text after its cap add, shared by the two forms *)
-fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1800 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 1800] $B.builder(m), web_dir: string nw): void = let
+fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1950 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 1950] $B.builder(m), web_dir: string nw): void = let
   val () = $B.bput(b, "if [ -n \"${ANDROID_KEYSTORE:-}\" ]; then\n")
   val () = $B.bput(b, "  cp \"$ANDROID_KEYSTORE\" android/app/release.jks\n")
   val () = $B.bput(b, "fi\n")
@@ -600,6 +607,8 @@ fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1800 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "  done\n")
   val () = $B.bput(b, "  rm -rf android/app/src/main/res/mipmap-anydpi-v26\n")
   val () = $B.bput(b, "fi\n")
+  val () = $B.bput(b, "# the Gradle pwa pins (gradle-wrapper.properties, bats-lang/pwa#192, keyword: gradle-wrapper)\n")
+  val () = $B.bput(b, "cp gradle-wrapper.properties android/gradle/wrapper/gradle-wrapper.properties\n")
   val () = $B.bput(b, "cat android-release.gradle >> android/app/build.gradle\n")
   val () = $B.bput(b, "$pnpm exec cap sync android\n")
   val () = $B.bput(b, "cd android\n")
@@ -607,8 +616,8 @@ fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1800 <= $B.BUILDER_CAP}
 in end
 
 (* the locked script up to and with its install, shared by the two forms of it *)
-fn _android_script_locked_install {n:nat | n + 3000 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 3000] $B.builder(m)): void = let
+fn _android_script_locked_install {n:nat | n + 2900 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 2900] $B.builder(m)): void = let
   val () = _android_script_head(b)
   val () = $B.bput(b, "# The lock is checked before pnpm is fetched, so an app without one is told\n")
   val () = $B.bput(b, "# so at once, with nothing downloaded (bats-lang/pwa#164). The install is\n")
@@ -936,6 +945,22 @@ fn _smoke_unlock {n:nat | n + 326 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "# (SystemUI's theme overlays, the user-completed boot work) runs after it,\n")
   val () = $B.bput(b, "# and an app launched meanwhile is relaunched (android-smoke, pwa#207).\n")
   val () = $B.bput(b, "until [ \"$(adb shell am get-started-user-state 0 | tr -d '\\r')\" = RUNNING_UNLOCKED ]; do sleep 2; done\n")
+in end
+
+(* the wait for the user-completed event, after the wait of _smoke_unlock (android-smoke, pwa#357) *)
+fn _smoke_completed {n:nat | n + 685 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 685] $B.builder(m)): void = let
+  val () = $B.bput(b, "# The unlock is followed five seconds later by system_server's user-completed\n")
+  val () = $B.bput(b, "# event (SystemServiceManager: Calling onCompletedEventUser 0; the overlay,\n")
+  val () = $B.bput(b, "# wallpaper and UI mode services run), and an app launched before it is relaunched\n")
+  val () = $B.bput(b, "# while its first page loads (quire run 47175876643, pwa#357). It is logged once:\n")
+  val () = $B.bput(b, "# wait until the system log has it, and end the script when it does not come.\n")
+  val () = $B.bput(b, "polls=0\n")
+  val () = $B.bput(b, "until adb logcat -d -b system -s SystemServiceManager:I | tr -d '\\r' | grep -q 'Calling onCompletedEventUser 0$'; do\n")
+  val () = $B.bput(b, "  polls=$((polls + 1))\n")
+  val () = $B.bput(b, "  [ \"$polls\" -lt 60 ] || { echo \"No user-completed event of user 0 in the system log after two minutes (pwa#357)\"; exit 1; }\n")
+  val () = $B.bput(b, "  sleep 2\n")
+  val () = $B.bput(b, "done\n")
 in end
 
 (* the smoke test script up to its shown(), shared by every form (android-smoke) *)
@@ -1655,6 +1680,19 @@ implement build_smoke_test_script_scaled_probes_named (b, app_id) = let
   val () = _smoke_never_devtools(b)
 in _smoke_tail_b(b) end
 
+implement build_smoke_test_script_scaled_probes_completed (b, app_id) = let
+  val () = _smoke_head_a1(b, app_id)
+  val () = _smoke_unlock(b)
+  val () = _smoke_completed(b)
+  val () = _smoke_head_a2_named(b)
+  val () = _smoke_shown_devtools(b)
+  val () = _smoke_head_b(b)
+  val () = _smoke_font_scale(b)
+  val () = _smoke_probes_scaled_printed(b)
+  val () = _smoke_tail_a(b)
+  val () = _smoke_never_devtools(b)
+in _smoke_tail_b(b) end
+
 (* ============================================================
    Implementations -- high-level file API
    ============================================================ *)
@@ -1790,6 +1828,9 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   var gr_b = $B.create()
   val () = build_android_gradle(gr_b)
   val () = _write_to(project_dir, "android-release.gradle", gr_b)
+  var gw_b = $B.create()
+  val () = $GW.build_gradle_wrapper_properties(gw_b, $GW.gradle_version(), $GW.gradle_sha256())
+  val () = _write_to(project_dir, "gradle-wrapper.properties", gw_b)
   var ma_b = $B.create()
   val () = build_main_activity(ma_b, app_id)
   val () = _write_to(project_dir, "MainActivity.java", ma_b)
@@ -1815,7 +1856,7 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   val () = $B.bput(jv_b, "21.0.12+8.0.LTS\n")
   val () = _write_to(project_dir, ".java-version", jv_b)
   var st_b = $B.create()
-  val () = build_smoke_test_script_scaled_probes_named(st_b, app_id)
+  val () = build_smoke_test_script_scaled_probes_completed(st_b, app_id)
 in _write_mode(project_dir, "smoke-test.sh", st_b, 493) end
 
 implement create_android_locked (app_name, app_id, web_dir, project_dir, mime) = let

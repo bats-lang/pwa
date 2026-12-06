@@ -12,7 +12,13 @@
 #   2. a lock: pnpm install --frozen-lockfile, then 42;
 #   3. the real pnpm, on a project with a local dependency: the lock it
 #      made passes (42); a package.json that gained a dependency fails
-#      with the lock out of date, the lock byte for byte as it was.
+#      with the lock out of date, the lock byte for byte as it was;
+#   4. the Gradle pwa pins (bats-lang/pwa#192, keyword: gradle-wrapper):
+#      create_android_locked wrote gradle-wrapper.properties beside the
+#      script, with the pinned checksum and a -bin.zip distribution, and the
+#      script, run past a `cap add android` stand-in that writes another
+#      properties file, leaves android/gradle/wrapper/gradle-wrapper.properties
+#      byte for byte the one written beside it.
 # usage: tests/android-lock/check.sh <build-android.sh>
 set -eu
 # Hang guards, not budgets: no call below may wait for ever (a CI run once
@@ -36,7 +42,17 @@ cat > "$TMP/bin/corepack" <<'STUB'
 shift # pnpm@version
 echo "pnpm $*" >> "$STUB_LOG"
 case "$1" in
-  exec) exit 42 ;;
+  exec)
+    if [ -n "${STUB_ANDROID:-}" ] && [ "$2 $3" = "cap add" ]; then # what Capacitor writes that the script changes
+      mkdir -p android/gradle/wrapper android/app/src/main/java/x android/app/src/main/res/mipmap-hdpi
+      echo "distributionUrl=other" > android/gradle/wrapper/gradle-wrapper.properties
+      printf 'ext {\n    minSdkVersion = 24\n}\n' > android/variables.gradle
+      : > android/app/build.gradle
+      : > android/app/src/main/java/x/MainActivity.java
+      printf '<manifest><application><activity></activity></application></manifest>\n' > android/app/src/main/AndroidManifest.xml
+      exit 0
+    fi
+    exit 42 ;;
   *) [ -z "${STUB_REAL:-}" ] || exec $STUB_REAL "$@" ;; # STUB_REAL names its program by absolute path: by name it would find this stand-in again, and exec itself forever
 esac
 STUB
@@ -101,4 +117,17 @@ else
   grep -q "OUTDATED_LOCKFILE\|frozen-lockfile" "$TMP/out" || fail "real: failed, but not for the lock" "$TMP/out"
   cmp -s "$P/pnpm-lock.yaml" "$TMP/lock.before" || fail "real: the lock was rewritten"
 fi
-echo "ok: the generated install is frozen to the committed lock"
+
+# 4. the Gradle pwa pins
+SRC=$(dirname "$SCRIPT")
+[ -f "$SRC/gradle-wrapper.properties" ] || fail "gradle: create_android_locked wrote no gradle-wrapper.properties beside the script"
+grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' "$SRC/gradle-wrapper.properties" || fail "gradle: no 64-digit distributionSha256Sum" "$SRC/gradle-wrapper.properties"
+grep -Eq '^distributionUrl=.*/gradle-[0-9.]+-bin\.zip$' "$SRC/gradle-wrapper.properties" || fail "gradle: no -bin.zip distribution" "$SRC/gradle-wrapper.properties"
+P="$TMP/p4"; project "$P"; mkdir -p "$P/pwa"
+for f in MainActivity.java intent-filters.xml backup-rules.xml data-extraction-rules.xml android-release.gradle gradle-wrapper.properties; do cp "$SRC/$f" "$P/$f"; done
+echo '{"name":"p","private":true}' > "$P/package.json"
+echo "lockfileVersion: '9.0'" > "$P/pnpm-lock.yaml"
+STUB_ANDROID=1 run "$P"
+[ "$(cat "$TMP/status")" = 42 ] || fail "gradle: status $(cat "$TMP/status"), not 42 (the script did not reach cap sync)" "$TMP/out"
+cmp -s "$SRC/gradle-wrapper.properties" "$P/android/gradle/wrapper/gradle-wrapper.properties" || fail "gradle: the script did not put gradle-wrapper.properties over the wrapper's" "$P/android/gradle/wrapper/gradle-wrapper.properties"
+echo "ok: the generated install is frozen to the committed lock, and the build uses the pinned Gradle"
