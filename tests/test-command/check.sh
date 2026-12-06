@@ -13,7 +13,9 @@
 # version cannot be read, is refused and said (bats-lang/pwa#92); a
 # Playwright that exits 70, 71 or 143 is a failed run, and a keeper killed
 # by a signal is said as one whose exit status could not be read (bats-lang/pwa#84);
-# a lock that cannot be taken is refused and said, nothing run (bats-lang/pwa#155).
+# a lock that cannot be taken is refused and said, nothing run (bats-lang/pwa#155);
+# every run has the evidence reporter, the keeper writes it and names it in the run id's
+# environment, and it and the preflight and the evidence check pass node --test (bats-lang/pwa#233).
 # usage: tests/test-command/check.sh <gen-pwa binary> <built dist/pwa>
 set -eu
 GEN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -32,9 +34,11 @@ cat > "$TMP/fake-pw" <<'FAKE'
 #!/bin/sh
 log=$FAKE_PW_LOG
 echo "keeper $PPID" >> "$log"
-{ echo "start $$ $*"; echo "url $PWA_TEST_BASE_URL"; echo "browsers $PLAYWRIGHT_BROWSERS_PATH"; echo "json ${PLAYWRIGHT_JSON_OUTPUT_NAME:-}"; echo "evidence ${PWA_TEST_EVIDENCE_DIR:-}"; echo "options ${NODE_OPTIONS:-}"; echo "source-left ${PWA_TEST_WATCH_SOURCE:+yes}"; } >> "$log"
+{ echo "start $$ $*"; echo "url $PWA_TEST_BASE_URL"; echo "browsers $PLAYWRIGHT_BROWSERS_PATH"; echo "json ${PLAYWRIGHT_JSON_OUTPUT_NAME:-}"; echo "evidence ${PWA_TEST_EVIDENCE_DIR:-}"; echo "options ${NODE_OPTIONS:-}"; echo "source-left ${PWA_TEST_WATCH_SOURCE:+yes}${PWA_TEST_REPORTER_SOURCE:+yes}"; echo "run ${PWA_TEST_EVIDENCE_RUN:-}"; } >> "$log"
 # the page watch (bats-lang/pwa#230): the preload NODE_OPTIONS names is copied out for the tests of it
 if [ -n "${FAKE_PW_COPY_WATCH:-}" ]; then f=${NODE_OPTIONS#*--require=\"}; f=${f%%\"*}; cp "$f" "$FAKE_PW_COPY_WATCH"; echo "watch-existed $f" >> "$log"; fi
+# the evidence reporter (bats-lang/pwa#233): the file the --reporter argument names is copied out for the tests of it
+if [ -n "${FAKE_PW_COPY_REPORTER:-}" ]; then r=$(printf '%s\n' "$*" | sed -n 's|.*--reporter=[^ ]*,\([^, ]*/reporter.cjs\).*|\1|p'); cp "$r" "$FAKE_PW_COPY_REPORTER"; echo "reporter-existed $r" >> "$log"; fi
 node -e "fetch(process.env.PWA_TEST_BASE_URL + '/app.wasm').then(r => console.log('fetched', r.status, r.headers.get('content-type')))" >> "$log" 2>&1
 # a path with a NUL is refused, and the server goes on serving
 node -e "fetch(process.env.PWA_TEST_BASE_URL + '/%00').then(r => console.log('nul', r.status)).then(() => fetch(process.env.PWA_TEST_BASE_URL + '/')).then(r => console.log('after nul', r.status))" >> "$log" 2>&1
@@ -58,8 +62,8 @@ ports() { sed -n 's|^url http://127.0.0.1:||p' "$1"; }
 # a run: served at the port handed over, serial set first on one worker
 run "$TMP/a.log" --timings "$TMP/times" -- --project x > "$TMP/a.out" 2>&1 || { echo "FAIL: a passing run"; cat "$TMP/a.out" "$TMP/a.log"; exit 1; }
 [ "$(grep -c '^fetched 200 application/wasm' "$TMP/a.log")" = 2 ] || { echo "FAIL: dist/pwa not served as wasm"; cat "$TMP/a.log"; exit 1; }
-grep -q '^start [0-9]* test --grep @serial --workers=1 --pass-with-no-tests --reporter=list,json --project x$' "$TMP/a.log" || { echo "FAIL: the serial run"; cat "$TMP/a.log"; exit 1; }
-grep -q '^start [0-9]* test --grep-invert @serial --workers=[0-9]* --pass-with-no-tests --reporter=list,json --project x$' "$TMP/a.log" || { echo "FAIL: the parallel run"; cat "$TMP/a.log"; exit 1; }
+grep -q '^start [0-9]* test --grep @serial --workers=1 --pass-with-no-tests --reporter=list,json,[^ ]*/reporter.cjs --project x$' "$TMP/a.log" || { echo "FAIL: the serial run"; cat "$TMP/a.log"; exit 1; }
+grep -q '^start [0-9]* test --grep-invert @serial --workers=[0-9]* --pass-with-no-tests --reporter=list,json,[^ ]*/reporter.cjs --project x$' "$TMP/a.log" || { echo "FAIL: the parallel run"; cat "$TMP/a.log"; exit 1; }
 grep -q "^json $TMP/times/serial.json$" "$TMP/a.log" && grep -q "^json $TMP/times/parallel.json$" "$TMP/a.log" || { echo "FAIL: --timings"; cat "$TMP/a.log"; exit 1; }
 grep -q "^browsers $TMP/browsers$" "$TMP/a.log" || { echo "FAIL: the browsers' location"; exit 1; }
 [ "$(grep -c '^nul 400$' "$TMP/a.log")" = 2 ] && [ "$(grep -c '^after nul 200$' "$TMP/a.log")" = 2 ] || { echo "FAIL: a path with a NUL"; cat "$TMP/a.log"; exit 1; }
@@ -67,7 +71,9 @@ grep -q "^browsers $TMP/browsers$" "$TMP/a.log" || { echo "FAIL: the browsers' l
 # without --timings, the caller's own JSON report stays where it named it
 PLAYWRIGHT_JSON_OUTPUT_NAME="$TMP/own.json" run "$TMP/j.log" > "$TMP/j.out" 2>&1 || { echo "FAIL: a run without --timings"; cat "$TMP/j.out"; exit 1; }
 [ "$(grep -c "^json $TMP/own.json$" "$TMP/j.log")" = 2 ] || { echo "FAIL: PLAYWRIGHT_JSON_OUTPUT_NAME replaced without --timings"; cat "$TMP/j.log"; exit 1; }
-if grep -q -- '--reporter' "$TMP/j.log"; then echo "FAIL: a reporter added without --timings"; exit 1; fi
+# the evidence reporter is there, and the JSON reporter is not
+[ "$(grep -c '^start [0-9]* test .*--reporter=list,[^ ]*/reporter.cjs' "$TMP/j.log")" = 2 ] || { echo "FAIL: the evidence reporter not added without --timings"; cat "$TMP/j.log"; exit 1; }
+if grep -q -- '--reporter=list,json' "$TMP/j.log"; then echo "FAIL: the JSON reporter added without --timings"; exit 1; fi
 
 # an option gen-pwa test does not know: said, nothing run
 if run "$TMP/u.log" --timing x > "$TMP/u.out" 2>&1; then echo "FAIL: an unknown option ran"; exit 1; fi
@@ -109,12 +115,20 @@ run "$TMP/e3.log" --timings "$TMP/times" --evidence "$TMP/ev" -- --project x > "
 # a NODE_OPTIONS of the caller's is kept before ours
 NODE_OPTIONS=--no-warnings run "$TMP/n.log" > "$TMP/n.out" 2>&1 || { echo "FAIL: a run with NODE_OPTIONS"; cat "$TMP/n.out"; exit 1; }
 grep -q '^options .*--no-warnings .*--require="' "$TMP/n.log" || { echo "FAIL: the caller's NODE_OPTIONS lost"; cat "$TMP/n.log"; exit 1; }
-# the preload is removed when the run ends
-FAKE_PW_COPY_WATCH="$TMP/watch.cjs" run "$TMP/c.log" > "$TMP/c.out" 2>&1 || { echo "FAIL: a run that copies the preload"; cat "$TMP/c.out"; exit 1; }
+# each run has its own id for its evidence files (the reporter reads only files of its run)
+ids=$(sed -n 's/^run //p' "$TMP/a.log"); [ "$(printf '%s\n' "$ids" | grep -c .)" = 2 ] && [ "$(printf '%s\n' "$ids" | sort -u | grep -c .)" = 2 ] || { echo "FAIL: the two runs have no ids of their own"; cat "$TMP/a.log"; exit 1; }
+# the preload and the reporter are removed when the run ends
+FAKE_PW_COPY_WATCH="$TMP/watch.cjs" FAKE_PW_COPY_REPORTER="$TMP/reporter.cjs" run "$TMP/c.log" > "$TMP/c.out" 2>&1 || { echo "FAIL: a run that copies the preload"; cat "$TMP/c.out"; exit 1; }
 f=$(grep -m1 '^watch-existed ' "$TMP/c.log"); f=${f#watch-existed }
+g=$(grep -m1 '^reporter-existed ' "$TMP/c.log"); g=${g#reporter-existed }
 [ -s "$TMP/watch.cjs" ] && [ ! -e "$f" ] || { echo "FAIL: the preload was not written, or is left after the run"; exit 1; }
+[ -s "$TMP/reporter.cjs" ] && [ ! -e "$g" ] || { echo "FAIL: the reporter was not written, or is left after the run"; cat "$TMP/c.log"; exit 1; }
 # its tests (node --test): a page that does not answer, a test near its timeout, and each part failing
 PWA_WATCH="$TMP/watch.cjs" node --test --test-reporter=spec "$HERE/watch.test.mjs" > "$TMP/watch.out" 2>&1 || { echo "FAIL: the page watch's tests"; cat "$TMP/watch.out"; exit 1; }
+# pwa#233: the evidence reporter's tests: the preflight (passing, and failing for each part) and the evidence check
+PWA_WATCH="$TMP/watch.cjs" PWA_REPORTER="$TMP/reporter.cjs" node --test --test-reporter=spec "$HERE/reporter.test.mjs" > "$TMP/reporter.out" 2>&1 || { echo "FAIL: the evidence reporter's tests"; cat "$TMP/reporter.out"; exit 1; }
+grep '^preflight, DevTools session refused: PREFLIGHT FAILED: ' "$TMP/reporter.out" || { echo "FAIL: the preflight test printed no line"; cat "$TMP/reporter.out"; exit 1; }
+grep '^page froze, file left: ' "$TMP/reporter.out" && grep '^page froze, no file: EVIDENCE MISSING: ' "$TMP/reporter.out" || { echo "FAIL: the evidence check tests printed no line"; cat "$TMP/reporter.out"; exit 1; }
 # pwa#289: the line the one-client test prints, shown in the job's log
 grep '^one DevTools client: ' "$TMP/watch.out" || { echo "FAIL: the one-client test printed no line"; cat "$TMP/watch.out"; exit 1; }
 # pwa#329: the line the test of a pause that fires after the wait printed, shown in the job's log
@@ -123,7 +137,7 @@ for p in $(ports "$TMP/a.log"); do closed "$p" || { echo "FAIL: port $p still se
 
 # a caller's --workers: one run, as given
 run "$TMP/w.log" -- --workers=3 > "$TMP/w.out" 2>&1 || { echo "FAIL: a run with --workers"; cat "$TMP/w.out"; exit 1; }
-[ "$(grep -c '^start' "$TMP/w.log")" = 1 ] && grep -q '^start [0-9]* test --workers=[0-9]* --workers=3$' "$TMP/w.log" || { echo "FAIL: --workers of the caller"; cat "$TMP/w.log"; exit 1; }
+[ "$(grep -c '^start' "$TMP/w.log")" = 1 ] && grep -q '^start [0-9]* test --workers=[0-9]* --reporter=list,[^ ]*/reporter.cjs --workers=3$' "$TMP/w.log" || { echo "FAIL: --workers of the caller"; cat "$TMP/w.log"; exit 1; }
 
 # two at once take turns
 FAKE_PW_SLEEP=2 run "$TMP/two.log" > "$TMP/one.out" 2>&1 &

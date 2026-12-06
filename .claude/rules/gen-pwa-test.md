@@ -63,8 +63,8 @@ written as Bats strings; it is JavaScript because it runs in the workers with
 the page's DevTools session (the keeper and the browser check are the others).
 `tests/test-command/watch.test.mjs` (`node --test`, run by `check.sh` on the
 preload the stand-in run wrote) plays a stand-in `playwright-core` through the
-frozen page, the profile, the timeout and each part failing. Native stacks, the
-flight recorder, the reporter and the prerequisites check are pwa#231 to #233.
+frozen page, the profile, the timeout and each part failing. Native stacks and the
+prerequisites check are pwa#231, the flight recorder pwa#232; the reporter is below.
 Do not make a directory under `/proc` in a test: node's recursive `mkdir` never
 returns there.
 
@@ -82,3 +82,41 @@ program, because the stand-in must be an executable and `check.sh` writes it
 next to its assertions); a Bats test could spawn the binary through `process`,
 but it would need that same stand-in executable, so it moves the shell and does
 not remove it.
+
+## The evidence check and the preflight (pwa#132, pwa#233, keyword: evidence check)
+
+Every run also has a reporter (`_reporter_source`, `src/test_run.bats`), passed to the keeper in
+`PWA_TEST_REPORTER_SOURCE`; the keeper writes it to `reporter.cjs` beside `watch.cjs` and puts its path
+where gen-pwa's argument says `@evidence-reporter@`: `--reporter=list,<file>`, or `list,json,<file>` with
+`--timings`. It replaces the config's reporters (as `--timings`' `json` already does), and an app's own
+`--reporter` after `--` replaces it in turn: the run is then not checked. The keeper also sets
+`PWA_TEST_EVIDENCE_RUN`, an id of its own run, which the preload writes into each capture
+(`run`, `testId`, `retry`), so the reporter reads a file by content and never by a name or a file time, and a
+file of an earlier run (the directory is not cleared) is no evidence of this one. A keeper that cannot write
+its two files says `PREFLIGHT FAILED: evidence files` and exits 70, never runs Playwright without them.
+
+* **Preflight (onBegin, before the first test).** Playwright does not wait for an async `onBegin`
+  (measured on 1.58.2: a reporter that waited 3 s before exiting let the test run first), so it is
+  synchronous: the evidence directory is written and read back, then, for each distinct `launchOptions` of
+  a Chromium project (a project whose `browserName` or `defaultBrowserType` is another browser is not
+  watched, so not launched), `spawnSync` runs `reporter.cjs` itself as a child (`require.main === module`),
+  which inherits `NODE_OPTIONS` and so loads the preload as the workers do, launches the project's own
+  `playwright-core` Chromium, opens a page and waits for `__pwaEvidence.armed(page)` (the preload's
+  promise of the page's DevTools session; the property is on `BrowserType.prototype`, where the preload
+  marks that it has wrapped `launch`). A part that fails ends the run, `exit 1`, with
+  `PREFLIGHT FAILED: <part>: <why>` (`evidence directory`, `browser`); the first test never starts.
+* **The check (onEnd).** A test that timed out (`timedOut`: the page that froze, or a test that waits
+  forever) needs a file of this run for its test id and retry; the preload writes one when a page does
+  not answer or the test is within a third of its timeout. A timed-out test with no file, even one that
+  opened no page, is `EVIDENCE MISSING: <test> (timed out, retry n) left no file in <dir>`, and the
+  reporter returns `{ status: 'failed' }`, so a timeout that a retry passed still fails the run. A test that
+  failed another way (an assertion: its page answered) needs none. No tag (`@serial`) and no app path is
+  in the code.
+
+Tests: `tests/test-command/reporter.test.mjs` (`node --test`, run by `check.sh` on the `reporter.cjs` and
+`watch.cjs` the stand-in run wrote) plays a stand-in `playwright-core` through the preflight (passing, and
+failing for each part, injected: a DevTools session refused, a launch refused, no preload, an unwritable
+directory) and through the check (a frozen page with its file, with none, a file of another run, test or
+retry); `check.sh` checks the reporter's argument, its removal after the run and the run's id.
+Non-bats code: as for the preload above (a Playwright reporter is a module its node process loads, and
+the preflight needs the project's `playwright-core`); the avenue exhausted is the one named there.
