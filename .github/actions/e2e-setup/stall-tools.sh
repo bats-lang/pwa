@@ -91,9 +91,9 @@ deb_names() {
 libc_version=$(dpkg-query -W -f='${Version}' libc6)
 
 # libc6-dbg of the installed libc6 is the first choice. Covers quire#1122: the runner's index no longer has that
-# version ("E: Version '2.39-0ubuntu8.9' for 'libc6-dbg' was not found"), which every retry repeats; `fetched` then
-# updates the index once and asks again, and a miss after that is an `::error::` naming the version asked and the
-# ones the index has, and fails the step (libc6 is never upgraded in the middle of a job).
+# version ("E: Version '2.39-0ubuntu8.9' for 'libc6-dbg' was not found"); a miss `fetched` does not mend is an
+# `::error::` naming the version asked and the ones the index has, and fails the step (libc6 is never upgraded in
+# the middle of a job).
 libc_dbg_request="libc6-dbg=$libc_version"
 index_versions() { apt-cache madison libc6-dbg | awk -F'|' '{gsub(/ /, "", $2); print $2}' | paste -sd' ' -; }
 libc_dbg_fetched() {
@@ -103,10 +103,9 @@ libc_dbg_fetched() {
   return 1
 }
 
-# prepare: the packages resolved into $state/expected from the index the runner image has (pwa#360:
-# `apt-get -s` reads the local lists and asks no mirror; an `apt-get update` here waited 600 s on a
-# throttled mirror to name packages); libc6-dbg of exactly the installed libc6, never an upgrade of libc6 in
-# the middle of a job
+# prepare: the packages resolved into $state/expected by `apt-get -s install`, which reads the lists
+# the runner image has and asks no mirror (pwa#360); libc6-dbg of exactly the installed libc6, never an
+# upgrade of libc6 in the middle of a job
 prepare() {
   [ ! -f "$state/prepared" ] || return 0
   rm -rf "$state"; mkdir -p "$state"
@@ -119,14 +118,17 @@ prepare() {
 }
 
 # fetched <label> <apt-get install arguments...>: the .debs into apt's archives (a hit
-# finds them there and asks the mirror for nothing), up to $attempts bounded calls; when they
-# all fail, the index (possibly older than the mirror's) is updated once per run of the script
-# and the calls made once more (pwa#360: the one place an update runs, only after a miss)
+# finds them there and asks the mirror for nothing), up to $attempts bounded calls. The one place
+# an `apt-get update` runs (pwa#360): once per run of the script, when the last call ended with apt's
+# own error, status 100 (a version or file that the image's index, older than the mirror's, names and
+# the mirror no longer has: quire#1122, a 404), and the calls are then made once more. A call the hang
+# guard stopped (124, 137) is a mirror that does not answer, which an update would wait on as well, so
+# it updates nothing.
 updated=no
 fetched() {
   label=$1; shift
   attempt "$label" install -y -q --download-only "$@" && return 0
-  [ "$updated" = no ] || return 1
+  [ "$updated" = no ] && [ "$last_status" = 100 ] || return 1
   updated=yes
   attempt "apt-get update" update -q && attempt "$label" install -y -q --download-only "$@"
 }

@@ -213,7 +213,7 @@ done
 # FAKE_FAIL: a package whose download and install fail (status 100); FAKE_FAIL_INSTALL: one whose
 # install fails after its download succeeded (libc6-dbg=<version> is the package libc6-dbg)
 failing() { for pkg in $pkgs; do [ "${pkg%%=*}" = "$1" ] && return 0; done; return 1; }
-# FAKE_MISSING: the index lacks the installed libc6's libc6-dbg (quire#1122), until a second update when FAKE_REFRESH_FIXES
+# FAKE_MISSING: the index lacks the installed libc6's libc6-dbg (quire#1122), until an update when FAKE_REFRESH_FIXES
 if [ "$sim" = no ] && [ "$action" = update ]; then echo update >> "$FAKE_COUNT.updated"; fi
 if [ "$action" = install ] && [ -n "${FAKE_MISSING:-}" ] && failing libc6-dbg \
   && ! { [ -n "${FAKE_REFRESH_FIXES:-}" ] && [ -s "$FAKE_COUNT.updated" ]; }; then
@@ -291,14 +291,23 @@ grep -q 'installed=yes' "$TMP/out" || fail "the next attempt did not install" "$
 [ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 ' "$TMP/count.args")" = 7 ] || fail "an apt call without apt's own bounds" "$TMP/count.args"
 grep -q 'install -y -q --no-upgrade libc6-dbg=2.39-0ubuntu8$' "$TMP/count.args" || fail "libc6-dbg is not pinned to the installed libc6" "$TMP/count.args"
 ! grep -q '::error::' "$TMP/out" || fail "an installer that succeeds said an error" "$TMP/out"
-# every call stalls: three tries of the download, then three of the one update, three of the download again,
-# then the step fails (pwa#291), naming each of the 4 tools
+# every call stalls: three tries of each of the 3 downloads and no update (the hang guard's 124 is a mirror
+# that does not answer, which an update would wait on too), then the step fails (pwa#291), naming each of the 4 tools
 if stall 1000 "$TMP/f/debs2"; then fail "stall-tools.sh passed when every call stalled" "$TMP/out"; fi
 grep -q 'installed=no' "$TMP/out" || fail "installed=no not said" "$TMP/out"
 for tool in gdb elfutils libc6-dbg rr; do
   grep -q "^::error::$tool could not be installed: apt-get failed with status 124$" "$TMP/out" || fail "the missing $tool not said, with the status" "$TMP/out"
 done
-[ "$(grep -c ' update -q$' "$TMP/count.args")" = 3 ] || fail "the one update was not tried 3 times" "$TMP/count.args"
+! grep -q ' update -q$' "$TMP/count.args" || fail "a mirror that stalls was asked for an update" "$TMP/count.args"
+[ "$(wc -l < "$TMP/count.args")" = 9 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 9" "$TMP/count.args"
+# stalled download, no update: the first group's 3 tries stall and the step fails naming it with 124; the
+# index is not updated, and the other groups are downloaded and installed (the 3 stalls, 2 downloads, 2 installs)
+if stall 3 "$TMP/f/debs-stalled"; then fail "stall-tools.sh passed when the gdb download stalled every try" "$TMP/out"; fi
+grep -q '^::error::gdb could not be installed: apt-get failed with status 124$' "$TMP/out" || fail "the stalled gdb not said, with the status" "$TMP/out"
+! grep -q ' update -q$' "$TMP/count.args" || fail "a stalled download updated the index" "$TMP/count.args"
+[ "$(wc -l < "$TMP/count.args")" = 7 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 7" "$TMP/count.args"
+grep -q '^libc6-dbg_2.39-0ubuntu8_amd64.deb$' "$TMP/count.installed" || fail "libc6-dbg was not installed after the gdb stall" "$TMP/count.installed"
+grep -q '^rr_5.7.0-1_amd64.deb$' "$TMP/count.installed" || fail "rr was not installed after the gdb stall" "$TMP/count.installed"
 # a tool that cannot be downloaded, or installed after its download, fails the step and names it with
 # apt's status (gdb and elfutils are one apt call, so both are named); the other tools are still tried
 for mode in FAKE_FAIL FAKE_FAIL_INSTALL; do
@@ -324,7 +333,7 @@ grep -q "^::error::libc6-dbg=2.39-0ubuntu8 was asked for and is not in the index
 grep -q '^::error::libc6-dbg could not be installed: apt-get failed with status 100$' "$TMP/out" || fail "libc6-dbg not named as failed" "$TMP/out"
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "the index was updated more than once for a miss" "$TMP/count.args"
 grep -q 'installed=yes' "$TMP/out" || fail "gdb not installed when only libc6-dbg is missing" "$TMP/out"
-# the nearest input that is no miss: the version is in the index and the install fails; the one update, no miss said
+# the nearest input that is no miss: the version is in the index and the download fails with apt's 100; the one update, no miss said
 if (export FAKE_FAIL=libc6-dbg; stall 0 "$TMP/f/debs-fail-in-index"); then fail "stall-tools.sh passed with libc6-dbg failing" "$TMP/out"; fi
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "a failure that is no miss updated the index again" "$TMP/count.args"
 ! grep -q 'is not in the index' "$TMP/out" || fail "a failure that is no miss said a miss" "$TMP/out"

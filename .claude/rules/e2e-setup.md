@@ -153,8 +153,7 @@ the index and asks the mirror for nothing; for one it lacks or finds damaged it
 asks as before, bounded as before), writes the cache directory from the archives
 only when every group was fetched (a partial cache would stay under its key for
 ever), and then runs the three `apt-get install` calls as before from the
-archives. A group whose download fails all its tries updates the index once and
-is downloaded again. Nothing is trusted from the key: a cached `.deb` that is
+archives. Nothing is trusted from the key: a cached `.deb` that is
 not on today's resolved list is not copied, and apt checks the rest against the
 index.
 
