@@ -20,7 +20,7 @@ does (it exits 66 on an open failure and 1 on a busy lock under `-n`); the
 research is on that issue. It checks that the browsers'
 location holds the headless Chromium the project's Playwright expects
 (never downloading), runs the tests tagged `@serial` alone on one worker
-and then the others (on half the cores divided by the slots), each
+and then the others (on the cores divided by the slots, keyword: workers measured), each
 through a keeper (`node -e`: Bats has no sockets; the browser check
 reads Playwright's `browsers.json` with `node -e` too, and these two are
 its only JavaScript) that serves `dist/pwa` at a port the kernel picks
