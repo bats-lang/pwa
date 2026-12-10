@@ -14,7 +14,9 @@
 # version cannot be read, is refused and said (bats-lang/pwa#92); a
 # Playwright that exits 70, 71 or 143 is a failed run, and a keeper killed
 # by a signal is said as one whose exit status could not be read (bats-lang/pwa#84);
-# a lock that cannot be taken is refused and said, nothing run (bats-lang/pwa#155).
+# a lock that cannot be taken is refused and said, nothing run (bats-lang/pwa#155); the native stacks of a frozen
+# renderer (bats-lang/pwa#231): the prerequisites said for each missing tool, and the tests of the parsers and of a
+# stopped process's stacks (watch.test.mjs).
 # usage: tests/test-command/check.sh <gen-pwa binary> <built dist/pwa>
 set -eu
 GEN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -125,7 +127,49 @@ PWA_WATCH="$TMP/watch.cjs" node --test --test-reporter=spec "$HERE/watch.test.mj
 grep '^one DevTools client: ' "$TMP/watch.out" || { echo "FAIL: the one-client test printed no line"; cat "$TMP/watch.out"; exit 1; }
 # pwa#329: the line the test of a pause that fires after the wait printed, shown in the job's log
 grep '^page answers a probe after its script started: yes' "$TMP/watch.out" || { echo "FAIL: the late-pause test printed no line"; cat "$TMP/watch.out"; exit 1; }
+# pwa#231: the lines the native-stack tests printed, shown in the job's log
+grep '^frozen renderer ' "$TMP/watch.out" || { echo "FAIL: the frozen-renderer test printed no line"; cat "$TMP/watch.out"; exit 1; }
+grep '^blocked process ' "$TMP/watch.out" || { echo "FAIL: the blocked-process test printed no line"; cat "$TMP/watch.out"; exit 1; }
+grep '^a command that never returns: ' "$TMP/watch.out" || { echo "FAIL: the hard-limit test printed no line"; cat "$TMP/watch.out"; exit 1; }
 for p in $(ports "$TMP/a.log"); do closed "$p" || { echo "FAIL: port $p still served after the run"; exit 1; }; done
+
+# pwa#231: the native stacks of a frozen page need tools of the machine, and each missing one is said with what to install while
+# the run goes on. PATH holds stand-ins (id, cat, sudo, dmesg and the stack tools) beside the real sh, node, sleep, uname, mkdir and
+# timeout, so each case is a machine of its own: the run still passes, and the lines are exactly those the case names
+tools() { # <case> <names>: the directory PATH is set to
+  d=$TMP/t-$1; shift; mkdir -p "$d"
+  for n in sh node sleep uname timeout mkdir; do ln -sf "$(command -v $n)" "$d/$n"; done
+  for n in "$@"; do
+    case $n in
+      id) printf '#!/bin/sh\necho "${FAKE_ID:-1000}"\n' > "$d/id" ;;
+      cat) printf '#!/bin/sh\n[ -z "$FAKE_SCOPE" ] || echo "$FAKE_SCOPE"\n' > "$d/cat" ;;
+      sudo) printf '#!/bin/sh\nexit "${FAKE_SUDO_EXIT:-0}"\n' > "$d/sudo" ;;
+      dmesg) printf '#!/bin/sh\nexit "${FAKE_DMESG_EXIT:-0}"\n' > "$d/dmesg" ;;
+      *) printf '#!/bin/sh\nexit 0\n' > "$d/$n" ;;
+    esac
+    chmod +x "$d/$n"
+  done
+}
+prereq() { # <case> <FAKE_ variables> <patterns...>: the run passes, and says those lines and no other
+  c=$1; vars=$2; shift 2
+  ( eval "export $vars"; PATH=$TMP/t-$c; export PATH; run "$TMP/p.log" > "$TMP/p.out" 2>&1 ) || { echo "FAIL: a run with the tools of case $c"; cat "$TMP/p.out"; exit 1; }
+  lines=$(grep 'native stacks of a frozen renderer' "$TMP/p.out" || true)
+  [ "$(printf '%s' "$lines" | grep -c .)" = "$#" ] || { echo "FAIL: case $c said ${lines:-nothing}, expected $# lines"; exit 1; }
+  for pat in "$@"; do printf '%s\n' "$lines" | grep -q -- "$pat" || { echo "FAIL: case $c lacks '$pat': $lines"; exit 1; }; done
+  echo "prerequisites, $c: ${lines:-nothing said}"
+}
+tools all id cat sudo dmesg gdb;           prereq all 'FAKE_SCOPE=0'
+tools eu id cat sudo dmesg eu-stack;       prereq eu 'FAKE_SCOPE=0'
+tools pstack id cat sudo dmesg pstack;     prereq pstack 'FAKE_SCOPE=0'
+tools nostacks id cat sudo dmesg;          prereq nostacks 'FAKE_SCOPE=0' 'none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)'
+tools notimeout id cat sudo dmesg gdb; rm "$TMP/t-notimeout/timeout"
+                                           prereq notimeout 'FAKE_SCOPE=0' 'timeout is not installed'
+tools nosudo id cat sudo dmesg gdb;        prereq nosudo 'FAKE_SCOPE=0 FAKE_SUDO_EXIT=1' 'passwordless sudo'
+tools yama id cat sudo dmesg gdb;          prereq yama 'FAKE_SCOPE=1 FAKE_SUDO_EXIT=1' 'passwordless sudo' 'ptrace_scope is 1'
+tools yamasudo id cat sudo dmesg gdb;      prereq yamasudo 'FAKE_SCOPE=1'
+tools nodmesg id cat sudo gdb;             prereq nodmesg 'FAKE_SCOPE=0' 'dmesg is not installed'
+tools restricted id cat sudo dmesg gdb;    prereq restricted 'FAKE_SCOPE=0 FAKE_SUDO_EXIT=1 FAKE_DMESG_EXIT=1' 'passwordless sudo' 'kernel log is not readable'
+tools root id cat sudo dmesg gdb;          prereq root 'FAKE_ID=0 FAKE_SCOPE=1 FAKE_SUDO_EXIT=1'
 
 # a caller's --workers: one run, as given
 run "$TMP/w.log" -- --workers=3 > "$TMP/w.out" 2>&1 || { echo "FAIL: a run with --workers"; cat "$TMP/w.out"; exit 1; }
