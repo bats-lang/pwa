@@ -241,7 +241,7 @@ names is touched (its `paths:`):
 * gen-pwa values (pwa#244): `.claude/rules/public-values.md`
 * The Android smoke test: `.claude/rules/android-smoke.md`
 * The relock of the Android SDK pins (pwa#185): `.claude/rules/android-relock.md`
-* The e2e setup action (quire#637): `.claude/rules/e2e-setup.md`; `e2e-setup version-pins`, the mover of the `.nvmrc`, `.java-version` and `.tool-versions` pins (pwa#144): the header of `tools/e2e-setup/src/bin/e2e-setup.bats`
+* The e2e setup action (quire#637): `.claude/rules/e2e-setup.md`
 * The Play release workflow (pwa#90, quire#623): `.claude/rules/play-release.md`
 * Skipping a push run's tests when the merge queue passed the same commit (pwa#215): `.claude/rules/queue-passed.md`
 * The signing key's fingerprints (pwa#96, quire#623): `.claude/rules/key-fingerprints.md`
