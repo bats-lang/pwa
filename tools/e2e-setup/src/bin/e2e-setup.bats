@@ -1347,7 +1347,8 @@ fun _put_count {fuel:nat} .<fuel>. (out: !$B.builder_v >> $B.builder_v, number: 
   else if number >= 10 then let
     val () = _put_count(out, number / 10, fuel - 1)
   in _put(out, 48 + number - (number / 10) * 10) end
-  else _put(out, 48 + (if number < 0 then 0 else number))
+  else if number < 0 then _put(out, 48)
+  else _put(out, 48 + number)
 
 (* The whole days from the day number days to today, 0 when it is later *)
 fn _age (today: int, days: int): int = if today - days < 0 then 0 else today - days
@@ -1568,6 +1569,34 @@ fn _report {l,l2,l3:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{n:pos}{vs,v
   val () = _put(line, 10)
 in _out(line) end
 
+(* The bytes of line (consumed) appended to the file at path (consumed): whether they were written
+   and the file closed *)
+fn _append_to_file (path: $B.builder_v, line: $B.builder_v): bool =
+  case+ _open_log(path, $F.CreateOrAppend()) of
+  | ~$R.err(_) => let val () = $B.builder_free(line) in false end
+  | ~$R.ok(fd) => let
+      val @(array, used) = $B.to_arr(line)
+      val @(frozen, view) = $A.freeze<byte>(array)
+      val @(left, right) = $A.borrow_split<byte>(frozen, view, used)
+      val wrote = (if used >= 1 then (case+ $F.file_write(fd, left, used) of
+          | ~$R.err(_) => false
+          | ~$R.ok(_) => true) else true): bool
+      val closed = (case+ $F.file_close(fd) of
+        | ~$R.err(_) => false
+        | ~$R.ok(_) => true): bool
+      val () = $A.drop<byte>(frozen, $A.borrow_join<byte>(frozen, left, right))
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in wrote && closed end
+
+(* The line (consumed) appended to the file at path (consumed) when is_set, else both freed: whether
+   it was written, or is_set is false *)
+fn _append_when_set (is_set: bool, path: $B.builder_v, line: $B.builder_v): bool =
+  if is_set then _append_to_file(path, line)
+  else let
+    val () = $B.builder_free(path)
+    val () = $B.builder_free(line)
+  in true end
+
 (* The move record of the pin (repository-prototype's tools/repin format: kind, name, old, new, age,
    status, tab separated) appended to the file REPIN_RECORDS names, when it is set (the relock's
    repin-command job sets it): whether it was written, or REPIN_RECORDS is not set. The name is the
@@ -1578,41 +1607,22 @@ fn _record {l,l2,l3:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{n:pos}{vs,v
    new: !$A.borrow(byte, l3, 524288), nsize: int nsize, status: pin_status, age: int): bool = let
   var path : $B.builder_v = $B.create()
   val is_set = _env("REPIN_RECORDS", path)
-in
-  if ~is_set then let val () = $B.builder_free(path) in true end
-  else let
-    var line : $B.builder_v = $B.create()
-    val () = _bput(line, (if java then "java\t" else "node\t"))
-    val name_start = (if le - ls >= 2 && _at(list, size, ls) = 46 && _at(list, size, ls + 1) = 47
-      then ls + 2 else ls): [s:nat | ls <= s; s <= le] int s
-    val () = _put_range(list, name_start, le, size, line)
-    val () = _put(line, 9)
-    val () = _put_range(old, vs, ve, n, line)
-    val () = _put(line, 9)
-    val () = _put_range(new, 0, nsize, 524288, line)
-    val () = _put(line, 9)
-    val () = _put_count(line, age, 10)
-    val () = _put(line, 9)
-    val () = _bput(line, _status_words(status))
-    val () = _put(line, 10)
-  in
-    case+ _open_log(path, $F.CreateOrAppend()) of
-    | ~$R.err(_) => let val () = $B.builder_free(line) in false end
-    | ~$R.ok(fd) => let
-        val @(array, used) = $B.to_arr(line)
-        val @(frozen, view) = $A.freeze<byte>(array)
-        val @(left, right) = $A.borrow_split<byte>(frozen, view, used)
-        val wrote = (if used >= 1 then (case+ $F.file_write(fd, left, used) of
-            | ~$R.err(_) => false
-            | ~$R.ok(_) => true) else true): bool
-        val closed = (case+ $F.file_close(fd) of
-          | ~$R.err(_) => false
-          | ~$R.ok(_) => true): bool
-        val () = $A.drop<byte>(frozen, $A.borrow_join<byte>(frozen, left, right))
-        val () = $A.free<byte>($A.thaw<byte>(frozen))
-      in wrote && closed end
-  end
-end
+  var line : $B.builder_v = $B.create()
+  val () = _bput(line, (if java then "java\t" else "node\t"))
+  val name_start = (if le - ls >= 2 then
+      (if _at(list, size, ls) = 46 && _at(list, size, ls + 1) = 47 then ls + 2 else ls)
+    else ls): [s:nat | ls <= s; s <= le] int s
+  val () = _put_range(list, name_start, le, size, line)
+  val () = _put(line, 9)
+  val () = _put_range(old, vs, ve, n, line)
+  val () = _put(line, 9)
+  val () = _put_range(new, 0, nsize, 524288, line)
+  val () = _put(line, 9)
+  val () = _put_count(line, age, 10)
+  val () = _put(line, 9)
+  val () = _bput(line, _status_words(status))
+  val () = _put(line, 10)
+in _append_when_set(is_set, path, line) end
 
 (* The line "<path>: (unpinned)" to stdout *)
 fn _report_unpinned {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}
