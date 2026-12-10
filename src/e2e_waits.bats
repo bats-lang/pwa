@@ -19,9 +19,12 @@
      body of its own is a limit, not a sleep; a timer whose handle is kept (`limit = setTimeout(`) is a limit when
      `clearTimeout(limit)` is within 15 lines either side of it, and a sleep when it is never cleared;
    * `setCPUThrottlingRate`, which makes a test slow to widen a race instead of holding its step open;
-   * a limit `timeout: N` (N a number written out) with N greater than the budget of the last `test.setTimeout(M)`
-     above it in the file (M a number written out): the wait outlasts the test it is in. A file with no
-     `test.setTimeout` above the line has no budget this lint can read (it is the config's), so no limit is judged.
+   * a limit `timeout: N` (N a number written out) with N greater than the test's budget: the wait outlasts the
+     test it is in. The budget is the M of the last `test.setTimeout(M)` above the line in the file, else the config's
+     own timeout, else Playwright's default of 30000 ms; a budget of 0 is no timeout, and no limit is judged under it.
+     The config is ROOT's first playwright.config.ts, .js, .mts, .mjs, .cts or .cjs (Playwright's order), and its
+     timeout is the `timeout: N` key of brace depth 1, the config object's own (a key nested in it, a comment and a
+     string are skipped); a timeout that is not a number written out is refused as its own case, never guessed.
 
    A spec that holds a step open by a promise it releases, and waits for an event, is none of these. A file over
    1048575 bytes, one that cannot be read and a directory nested deeper than 16 levels are refused as their own cases,
@@ -39,6 +42,8 @@ val g_refused = ref<int>(0)
 val g_kept_from = ref<[i:int] int i>(0)
 val g_kept_to = ref<[i:int] int i>(0)
 val g_budget = ref<int>(~1)
+(* the budget of a test with no test.setTimeout above it: the config's timeout, or 30000; -1 when none is judged *)
+val g_config_budget = ref<int>(30000)
 
 fn is_word (c: int): bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c = 95
 
@@ -705,7 +710,8 @@ fun waits_pass {lr:agz}{rn:nat | rn <= 8191}{l:agz}{m:pos}{n:nat | n <= m}{p:nat
   val () = (if is_comment_line(a, n, e, p) then ()
     else let
       val b = budget_of_line(a, n, e, p)
-      val () = (if b >= 0 then !g_budget := b else ())
+      (* test.setTimeout(0) is no timeout: no limit is judged below it *)
+      val () = (if b > 0 then !g_budget := b else if b = 0 then !g_budget := ~1 else ())
     in say_line(rel, rn, a, n, e, p, number) end)
 in
   if e >= n then () else waits_pass(rel, rn, a, n, e + 1, number + 1)
@@ -713,7 +719,7 @@ end
 
 fn analyze_text {lr:agz}{rn:nat | rn <= 8191}{l:agz}{m:pos}{n:nat | n <= m}
   (rel: !$A.arr(byte, lr, 8192), rn: int rn, a: !$A.arr(byte, l, m), n: int n): void = let
-  val () = !g_budget := ~1
+  val () = !g_budget := !g_config_budget
 in waits_pass(rel, rn, a, n, 0, 1) end
 
 (* ============================================================
@@ -856,6 +862,139 @@ and dirs_loop {lroot:agz}{rootn:nat | rootn <= 4096}{lr:agz}{rn:nat | rn <= 8191
 
 
 (* ============================================================
+   The config's budget: the timeout of the Playwright config's own object (bats-lang/pwa#361)
+   ============================================================ *)
+
+(* Past the end of a string whose opening quote q is before i: one past its closing quote (a backslash escapes the byte
+   after it), or n *)
+fun string_end {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n} .<n - i>.
+  (a: !$A.arr(byte, l, m), n: int n, i: int i, q: int): [r:nat | i <= r; r <= n] int r =
+  if i >= n then n
+  else if byte_in(a, n, i) = 92 then (if i + 2 <= n then string_end(a, n, i + 2, q) else n)
+  else if byte_in(a, n, i) = q then i + 1
+  else string_end(a, n, i + 1, q)
+
+(* Past the end of a block comment whose opening is before i: one past its star and slash, or n *)
+fun comment_end {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n} .<n - i>.
+  (a: !$A.arr(byte, l, m), n: int n, i: int i): [r:nat | i <= r; r <= n] int r =
+  if i >= n then n
+  else if byte_in(a, n, i) = 42 && byte_in(a, n, i + 1) = 47 then (if i + 2 <= n then i + 2 else n)
+  else comment_end(a, n, i + 1)
+
+(* Every byte of a[from, upto) is a digit, and there is one *)
+fun all_digits {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n}{upto:nat | upto <= n} .<n - i>.
+  (a: !$A.arr(byte, l, m), n: int n, i: int i, upto: int upto): bool =
+  if i >= upto then true
+  else if is_digit(byte_in(a, n, i)) then (if i + 1 <= n then all_digits(a, n, i + 1, upto) else false)
+  else false
+
+(* The value of a `timeout:` key whose colon is at j: the number written out after it, ended by a comma, a closing brace
+   or the end of the text; -2 when the value is anything else *)
+fn timeout_value {l:agz}{m:pos}{n:nat | n <= m}{j:nat | j < n}
+  (a: !$A.arr(byte, l, m), n: int n, j: int j): int = let
+  val k = skip_ws(a, n, n, j + 1)
+  val r = run_end_loop(a, n, n, k, false)
+  val after = skip_ws(a, n, n, r)
+  val closed = (after >= n || byte_in(a, n, after) = 44 || byte_in(a, n, after) = 125): bool
+in
+  if r > k && closed && all_digits(a, n, k, r) then read_digits(a, n, n, k, 0, 0)
+  else ~2
+end
+
+(* The N of the `timeout: N` at brace depth 1 of the config a[i, n), the config object's own key (a string, a line
+   comment and a block comment are skipped): -1 when there is none, -2 when its value is not a number written out *)
+fun config_timeout {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n} .<n - i>.
+  (a: !$A.arr(byte, l, m), n: int n, i: int i, depth: int): int =
+  if i >= n then ~1
+  else let
+    val c = byte_in(a, n, i)
+  in
+    if c = 39 || c = 34 || c = 96 then config_timeout(a, n, string_end(a, n, i + 1, c), depth)
+    else if c = 47 && byte_in(a, n, i + 1) = 47 then config_timeout(a, n, line_end(a, n, i + 1), depth)
+    else if c = 47 && byte_in(a, n, i + 1) = 42 then
+      (if i + 2 <= n then config_timeout(a, n, comment_end(a, n, i + 2), depth) else ~1)
+    else if c = 123 then config_timeout(a, n, i + 1, depth + 1)
+    else if c = 125 then config_timeout(a, n, i + 1, depth - 1)
+    else if depth = 1 && c = 116 && ~is_name(byte_in(a, n, i - 1)) && text_in(a, n, n, i, "timeout") then let
+      val j = skip_ws(a, n, n, i + 7)
+    in
+      if j < n then
+        (if byte_in(a, n, j) = 58 then timeout_value(a, n, j) else config_timeout(a, n, i + 1, depth))
+      else ~1
+    end
+    else config_timeout(a, n, i + 1, depth)
+  end
+
+(* The budget the config named names (ROOT/name): its timeout, 30000 when it has none, -1 (none judged) for a timeout
+   of 0 and for a refusal, which is said; -3 when there is no such file *)
+fn config_named {lroot:agz}{rootn:nat | rootn <= 4096}{sl:nat}
+  (root: !$A.arr(byte, lroot, 4096), rootn: int rootn, name: string sl): int = let
+  val rel = new_path()
+  val rn = path_add_text(rel, 0, name)
+in
+  if rn >= 8192 then let
+    val () = $A.free<byte>(rel)
+  in ~3 end
+  else let
+    val @(path, p) = full_of(root, rootn, rel, rn)
+  in
+    if p >= 8192 then let
+      val () = $A.free<byte>(path)
+      val () = say_refusal(rel, rn, "the path does not fit in 8191 bytes")
+      val () = $A.free<byte>(rel)
+    in ~1 end
+    else
+      case+ read_large(path) of
+      | ~small_absent() => let
+          val () = $A.free<byte>(rel)
+        in ~3 end
+      | ~small_too_large() => let
+          val () = say_refusal(rel, rn, "the file is larger than 1048575 bytes: it is not read, so the tests' budget cannot be read")
+          val () = $A.free<byte>(rel)
+        in ~1 end
+      | ~small_unreadable(e) => let
+          val () = print_span(rel, 8192, 0, rn)
+          val () = println! (": the file cannot be read, so the tests' budget cannot be read: ", $F.io_error_text(e))
+          val () = !g_refused := !g_refused + 1
+          val () = $A.free<byte>(rel)
+        in ~1 end
+      | ~small_ok(a, n) => let
+          val v = config_timeout(a, n, 0, 0)
+          val () = $A.free<byte>(a)
+        in
+          if v = ~2 then let
+            val () = say_refusal(rel, rn, "its timeout is not a number written out, so the tests' budget cannot be read; write it as one")
+            val () = $A.free<byte>(rel)
+          in ~1 end
+          else let
+            val () = $A.free<byte>(rel)
+          in
+            if v = ~1 then 30000 else if v = 0 then ~1 else v
+          end
+        end
+  end
+end
+
+(* The config file names Playwright looks for, in its order *)
+fn config_name {i:nat | i < 6} (i: int i): [sl:nat] string sl =
+  if i = 0 then "playwright.config.ts"
+  else if i = 1 then "playwright.config.js"
+  else if i = 2 then "playwright.config.mts"
+  else if i = 3 then "playwright.config.mjs"
+  else if i = 4 then "playwright.config.cts"
+  else "playwright.config.cjs"
+
+(* The budget of a test with no test.setTimeout above its limit: the first config's (config_named), or 30000 with none *)
+fun config_budget {lroot:agz}{rootn:nat | rootn <= 4096}{i:nat | i <= 6} .<6 - i>.
+  (root: !$A.arr(byte, lroot, 4096), rootn: int rootn, i: int i): int =
+  if i >= 6 then 30000
+  else let
+    val v = config_named(root, rootn, config_name(i))
+  in
+    if v = ~3 then config_budget(root, rootn, i + 1) else v
+  end
+
+(* ============================================================
    The run
    ============================================================ *)
 
@@ -868,6 +1007,7 @@ in
     val () = $A.free<byte>(rel)
   in 1 end
   else let
+    val () = !g_config_budget := config_budget(root, rootn, 0)
     val () = walk_dir(root, rootn, rel, rn, 16)
     val () = $A.free<byte>(rel)
   in !g_refused end
