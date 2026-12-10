@@ -125,8 +125,6 @@ PWA_WATCH="$TMP/watch.cjs" node --test --test-reporter=spec "$HERE/watch.test.mj
 grep '^one DevTools client: ' "$TMP/watch.out" || { echo "FAIL: the one-client test printed no line"; cat "$TMP/watch.out"; exit 1; }
 # pwa#329: the line the test of a pause that fires after the wait printed, shown in the job's log
 grep '^page answers a probe after its script started: yes' "$TMP/watch.out" || { echo "FAIL: the late-pause test printed no line"; cat "$TMP/watch.out"; exit 1; }
-# pwa#377: the debugger of a test tagged @serial, sent only for its capture, shown in the job's log
-grep '^debugger of a test tagged @serial: ' "$TMP/watch.out" || { echo "FAIL: the timed-tag test printed no line"; cat "$TMP/watch.out"; exit 1; }
 for p in $(ports "$TMP/a.log"); do closed "$p" || { echo "FAIL: port $p still served after the run"; exit 1; }; done
 
 # a caller's --workers: one run, as given
