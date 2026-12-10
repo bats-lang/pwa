@@ -329,8 +329,6 @@ paths:
   else the names it missed. Anything but `true` fails the run with a line starting `Taps:` that
   names the missed buttons. A line that is not a name and a point, no line at all, and one of the
   two files without the other fail it too (an app's mistake is not skipped).
-* Overlap (pwa#202's rule): `build_smoke_test_script_font_scale_devtools` keeps its type and text
-  beside the new form, and `tests/dynamic/smoke-compat` calls it (removal: pwa#218).
 * `tests/android-smoke-dom/check.sh` case 9 plays it: `server.py` answers a probe whose first
   line is `// stand-in answer` with the lines after it. Each class has a case that fails when the
   class occurs (a tap dropped, a result ignored, a short press, a probe that answers nothing
