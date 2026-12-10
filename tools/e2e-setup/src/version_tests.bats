@@ -1,5 +1,5 @@
 (* version_tests -- the tests of e2e-setup's version-pins (bats-lang/pwa#144; area keyword
-   version-pins, .claude/rules/e2e-setup.md, "The version pins"), run by `bats test` in tools/e2e-setup after
+   version-pins, the header of src/bin/e2e-setup.bats), run by `bats test` in tools/e2e-setup after
    `bats build`. Each case is a directory under build/version-pins-tests holding a repository's
    version files and workflows and the stand-ins of the two lookups: VERSION_PINS_NODE_INDEX is a
    file:// URL of a Node index (index.json), VERSION_PINS_TEMURIN is the file:// prefix of Temurin's
@@ -227,15 +227,18 @@ fn _play {n:nat | n < 100} (name: string n): int = let
     _cons(_arg("VERSION_PINS_TODAY=2026-12-01"),
     _cons(_assign("VERSION_PINS_NODE_INDEX", name, "/index.json", true),
     _cons(_assign("VERSION_PINS_TEMURIN", name, "/temurin/", true),
-    _cons(_arg_of(tool), _cons(_arg("version-pins"), _one(_arg("."))))))))))
+    _cons(_assign("REPIN_RECORDS", name, "/records", false),
+    _cons(_arg_of(tool), _cons(_arg("version-pins"), _one(_arg(".")))))))))))
 in _run("env", argv, _case_path(name, "out"), _case_path(name, "err")) end
 
-(* the Node index the cases share: on 2026-12-01 the newest LTS at least 7 days old is 26.0.0 (26.1.0 is from
-   2026-11-28, 27.0.0-alpha.0 is not an LTS) *)
-#define NODE_INDEX "[{\"version\":\"v27.0.0-alpha.0\",\"date\":\"2026-11-25\",\"lts\":false},{\"version\":\"v26.1.0\",\"date\":\"2026-11-28\",\"lts\":\"Krypton\"},{\"version\":\"v26.0.0\",\"date\":\"2026-11-10\",\"lts\":\"Krypton\"},{\"version\":\"v24.3.0\",\"date\":\"2026-10-01\",\"lts\":\"Jod\"}]"
+(* the Node index the cases share, on 2026-12-01 (a release is old enough on or before 2026-11-24): the
+   line 22 has 22.21.0 (2026-11-28, too new), 22.20.1 (2026-11-10) and 22.20.0; the line 26 has 26.1.0
+   (2026-11-28, too new) and 26.0.0 (2026-11-10); 27.0.0-alpha.0 and 23.1.0 are not LTS releases *)
+#define NODE_INDEX "[{\"version\":\"v27.0.0-alpha.0\",\"date\":\"2026-11-25\",\"lts\":false},{\"version\":\"v26.1.0\",\"date\":\"2026-11-28\",\"lts\":\"Lithium\"},{\"version\":\"v22.21.0\",\"date\":\"2026-11-28\",\"lts\":\"Jod\"},{\"version\":\"v26.0.0\",\"date\":\"2026-11-10\",\"lts\":\"Lithium\"},{\"version\":\"v22.20.1\",\"date\":\"2026-11-10\",\"lts\":\"Jod\"},{\"version\":\"v23.1.0\",\"date\":\"2026-10-20\",\"lts\":false},{\"version\":\"v22.20.0\",\"date\":\"2026-10-01\",\"lts\":\"Jod\"}]"
 
-(* Temurin's 21 list, newest first: 21.0.14 is from 2026-11-30 (too new), 21.0.13 from 2026-11-10 *)
-#define TEMURIN_21 "[{\"timestamp\":\"2026-11-30T10:00:00Z\",\"version_data\":{\"semver\":\"21.0.14+1.0.LTS\"}},{\"timestamp\":\"2026-11-10T10:00:00Z\",\"version_data\":{\"semver\":\"21.0.13+9.0.LTS\"}}]"
+(* Temurin's 21 list, newest first: 21.0.14 is from 2026-11-30 (too new); 21.0.13+100000002 (the respin
+   21.0.13.1, 2026-11-12) is above 21.0.13+9 (2026-11-10) *)
+#define TEMURIN_21 "[{\"timestamp\":\"2026-11-30T10:00:00Z\",\"version_data\":{\"semver\":\"21.0.14+1.0.LTS\"}},{\"timestamp\":\"2026-11-12T10:00:00Z\",\"version_data\":{\"semver\":\"21.0.13+100000002.0.LTS\"}},{\"timestamp\":\"2026-11-10T10:00:00Z\",\"version_data\":{\"semver\":\"21.0.13+9.0.LTS\"}}]"
 
 (* a case with the stand-ins and the given version files made *)
 fn _case {n:nat | n < 100} (name: string n): bool = let
@@ -244,46 +247,65 @@ fn _case {n:nat | n < 100} (name: string n): bool = let
   val b = _put_file(name, "temurin/21", TEMURIN_21)
 in a && b end
 
+(* a case with one version file: whether the run ended with the status and left the file as given *)
+fn _one_file {n,m,k,j:nat | n < 100; m < 200; k < 4000; j < 4000}
+  (name: string n, file: string m, before: string k, status: int, after: string j): bool = let
+  val ready = _case(name) && _put_file(name, file, before)
+  val ended = _play(name)
+in ready && ended = status && _file_is(name, file, after) end
+
 $UNITTEST.run begin
 
-fn test_nvmrc_moved (): bool = let
-  val ready = _case("nvmrc") && _put_file("nvmrc", ".nvmrc", "22.20.0\n")
-  val status = _play("nvmrc")
-in ready && status = 0 && _file_is("nvmrc", ".nvmrc", "26.0.0\n")
-  && _file_is("nvmrc", "out", "./.nvmrc: node 22.20.0 -> 26.0.0\n") end
+fn test_nvmrc_moved (): bool =
+  _one_file("nvmrc", ".nvmrc", "22.20.0\n", 0, "22.20.1\n")
+  && _file_is("nvmrc", "out", "./.nvmrc: node 22.20.0 -> 22.20.1\n")
+  && _file_is("nvmrc", "records", "node\t.nvmrc\t22.20.0\t22.20.1\t21\tmoved\n")
 
-fn test_nvmrc_keeps_its_v (): bool = let
-  val ready = _case("nvmrc-v") && _put_file("nvmrc-v", ".nvmrc", "v22.20.0\n")
-  val status = _play("nvmrc-v")
-in ready && status = 0 && _file_is("nvmrc-v", ".nvmrc", "v26.0.0\n") end
+fn test_nvmrc_keeps_its_v (): bool =
+  _one_file("nvmrc-v", ".nvmrc", "v22.20.0\n", 0, "v22.20.1\n")
 
-fn test_already_newest (): bool = let
-  val ready = _case("current") && _put_file("current", ".nvmrc", "26.0.0\n")
-  val status = _play("current")
-in ready && status = 0 && _file_is("current", ".nvmrc", "26.0.0\n")
-  && _file_is("current", "out", "./.nvmrc: node 26.0.0 (current)\n") end
+fn test_already_newest (): bool =
+  _one_file("current", ".nvmrc", "26.1.0\n", 0, "26.1.0\n")
+  && _file_is("current", "out", "./.nvmrc: node 26.1.0 (current)\n")
+  && _file_is("current", "records", "node\t.nvmrc\t26.1.0\t26.1.0\t3\tcurrent\n")
 
-fn test_java_version_moved (): bool = let
-  val ready = _case("java") && _put_file("java", "app/.java-version", "21.0.12+8.0.LTS\n")
-  val status = _play("java")
-in ready && status = 0 && _file_is("java", "app/.java-version", "21.0.13+9.0.LTS\n")
-  && _file_is("java", "out", "./app/.java-version: java 21.0.12+8.0.LTS -> 21.0.13+9.0.LTS\n") end
+fn test_major_not_moved (): bool =
+  _one_file("major", ".nvmrc", "22.20.1\n", 0, "22.20.1\n")
+  && _file_is("major", "out", "./.nvmrc: node 22.20.1 (major, not moved: 26.1.0, 3 days old)\n")
+  && _file_is("major", "records", "node\t.nvmrc\t22.20.1\t26.1.0\t3\tmajor, not moved\n")
 
-fn test_tool_versions_moved (): bool = let
-  val ready = _case("tools") && _put_file("tools", ".tool-versions", "python 3.12\nnodejs 22.20.0\n")
-  val status = _play("tools")
-in ready && status = 0 && _file_is("tools", ".tool-versions", "python 3.12\nnodejs 26.0.0\n") end
+fn test_only_too_new (): bool =
+  _one_file("too-new", ".nvmrc", "26.0.0\n", 0, "26.0.0\n")
+  && _file_is("too-new", "out", "./.nvmrc: node 26.0.0 (too new: 26.1.0, 3 days old)\n")
+  && _file_is("too-new", "records", "node\t.nvmrc\t26.0.0\t26.1.0\t3\ttoo new\n")
 
-fn test_tool_versions_java_line_refused (): bool = let
-  val ready = _case("tools-java") && _put_file("tools-java", ".tool-versions", "java temurin-21\nnodejs 22.20.0\n")
-  val status = _play("tools-java")
-in ready && status = 1 && _file_is("tools-java", ".tool-versions", "java temurin-21\nnodejs 22.20.0\n") end
+fn test_never_moved_down (): bool =
+  _one_file("not-down", ".nvmrc", "26.0.5\n", 0, "26.0.5\n")
+  && _file_is("not-down", "out", "./.nvmrc: node 26.0.5 (too new: 26.1.0, 3 days old)\n")
 
-fn test_only_too_new (): bool = let
-  val ready = _case("too-new") && _put_file("too-new", ".nvmrc", "22.20.0\n")
-    && _put_file("too-new", "index.json", "[{\"version\":\"v26.1.0\",\"date\":\"2026-11-28\",\"lts\":\"Krypton\"}]")
-  val status = _play("too-new")
-in ready && status = 1 && _file_is("too-new", ".nvmrc", "22.20.0\n") end
+fn test_above_every_release_refused (): bool =
+  _one_file("above", ".nvmrc", "26.9.0\n", 1, "26.9.0\n")
+
+fn test_line_without_lts_refused (): bool =
+  _one_file("odd", ".nvmrc", "23.1.0\n", 1, "23.1.0\n")
+
+fn test_java_version_moved (): bool =
+  _one_file("java", "app/.java-version", "21.0.12+8.0.LTS\n", 0, "21.0.13+100000002.0.LTS\n")
+  && _file_is("java", "out", "./app/.java-version: java 21.0.12+8.0.LTS -> 21.0.13+100000002.0.LTS\n")
+  && _file_is("java", "records", "java\tapp/.java-version\t21.0.12+8.0.LTS\t21.0.13+100000002.0.LTS\t19\tmoved\n")
+
+fn test_java_respin_too_new (): bool =
+  _one_file("java-respin", "app/.java-version", "21.0.13+100000002.0.LTS\n", 0, "21.0.13+100000002.0.LTS\n")
+  && _file_is("java-respin", "records", "java\tapp/.java-version\t21.0.13+100000002.0.LTS\t21.0.14+1.0.LTS\t1\ttoo new\n")
+
+fn test_java_feature_lookup_fails (): bool =
+  _one_file("java-17", "app/.java-version", "17.0.12+7\n", 1, "17.0.12+7\n")
+
+fn test_tool_versions_moved (): bool =
+  _one_file("tools", ".tool-versions", "python 3.12\nnodejs 22.20.0\n", 0, "python 3.12\nnodejs 22.20.1\n")
+
+fn test_tool_versions_java_line_refused (): bool =
+  _one_file("tools-java", ".tool-versions", "java temurin-21\nnodejs 22.20.0\n", 1, "java temurin-21\nnodejs 22.20.0\n")
 
 fn test_lookup_fails (): bool = let
   val ready = _case("no-answer") && _put_file("no-answer", ".nvmrc", "22.20.0\n")
@@ -298,17 +320,17 @@ in ready && status = 1 && _file_is(name, ".nvmrc", "22.20.0\n") end
 
 fn test_lookup_garbage (): bool =
   _garbage("garbage-text", "oops") && _garbage("garbage-object", "{\"a\"") && _garbage("garbage-list", "[1,2]")
-  && _garbage("garbage-empty", "[]  ")
+  && _garbage("garbage-empty", "[]  ") && _garbage("garbage-not-list", "{\"version\":\"v22.20.1\"}")
 
-fn test_unpinned_left_alone (): bool = let
-  val ready = _case("unpinned") && _put_file("unpinned", ".nvmrc", "# unpinned: needs 18\n18.0.0\n")
-  val status = _play("unpinned")
-in ready && status = 0 && _file_is("unpinned", ".nvmrc", "# unpinned: needs 18\n18.0.0\n") end
+fn test_unpinned_left_alone (): bool =
+  _one_file("unpinned", ".nvmrc", "# unpinned: needs 18\n18.0.0\n", 0, "# unpinned: needs 18\n18.0.0\n")
+  && _file_is("unpinned", "out", "./.nvmrc: (unpinned)\n")
 
-fn test_not_a_version (): bool = let
-  val ready = _case("lts-star") && _put_file("lts-star", ".nvmrc", "lts/*\n")
-  val status = _play("lts-star")
-in ready && status = 1 && _file_is("lts-star", ".nvmrc", "lts/*\n") end
+fn test_not_a_version (): bool =
+  _one_file("lts-star", ".nvmrc", "lts/*\n", 1, "lts/*\n")
+
+fn test_number_over_nine_digits_refused (): bool =
+  _one_file("long", ".nvmrc", "22.1234567890.0\n", 1, "22.1234567890.0\n")
 
 fn test_workflow_literal_refused (): bool = let
   val ready = _case("literal") && _put_file("literal", ".nvmrc", "22.20.0\n")
@@ -320,7 +342,7 @@ fn test_workflow_files_and_expressions_accepted (): bool = let
   val ready = _case("workflow-ok") && _put_file("workflow-ok", ".nvmrc", "22.20.0\n")
     && _put_file("workflow-ok", ".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version-file: .nvmrc\n          # node-version: 20\n      - uses: actions/setup-java@v4\n        with:\n          node-version: ${{ inputs.node }}\n")
   val status = _play("workflow-ok")
-in ready && status = 0 && _file_is("workflow-ok", ".nvmrc", "26.0.0\n") end
+in ready && status = 0 && _file_is("workflow-ok", ".nvmrc", "22.20.1\n") end
 
 fn test_other_distribution_refused (): bool = let
   val ready = _case("zulu") && _put_file("zulu", "app/.java-version", "21.0.12+8.0.LTS\n")
@@ -332,6 +354,6 @@ fn test_temurin_distribution_accepted (): bool = let
   val ready = _case("temurin") && _put_file("temurin", "app/.java-version", "21.0.12+8.0.LTS\n")
     && _put_file("temurin", ".github/workflows/a.yml", "steps:\n  - uses: actions/setup-java@v4\n    with:\n      distribution: temurin\n      java-version-file: app/.java-version\n")
   val status = _play("temurin")
-in ready && status = 0 && _file_is("temurin", "app/.java-version", "21.0.13+9.0.LTS\n") end
+in ready && status = 0 && _file_is("temurin", "app/.java-version", "21.0.13+100000002.0.LTS\n") end
 
 end

@@ -76,10 +76,12 @@ jobs:
       # dropped connection, the Playwright version and the browsers' key (bats-lang/quire#645;
       # area: e2e-setup-tool). The action's own test is below, `e2e-setup action`
       - name: e2e-setup tool
-        run: |
-          (cd tools/e2e-setup && bats build --only debug --only native --repository $HOME/repository)
-          # version-pins (bats-lang/pwa#144), against stand-ins of the two lookups (tools/e2e-setup/src/version_tests.bats)
-          (cd tools/e2e-setup && bats test --repository $HOME/repository)
+        run: (cd tools/e2e-setup && bats build --only debug --only native --repository $HOME/repository)
+
+      # e2e-setup version-pins (bats-lang/pwa#144) against stand-ins of its two lookups and the clock
+      # (tools/e2e-setup/src/version_tests.bats)
+      - name: e2e-setup version-pins
+        run: (cd tools/e2e-setup && bats test --repository $HOME/repository)
 
       - name: Upload library to local repository
         run: bats upload --repository $HOME/repository

@@ -66,20 +66,28 @@
    all required. Not here: freeing the runner's disk, which is the app's to judge (quire#1049).
 
    version-pins DIRECTORY (bats-lang/pwa#144, keyword: version-pins) moves the version files under the
-   directory (.nvmrc, .java-version, .tool-versions; not node_modules or .git) to the newest release at
-   least 7 days old, and says each on stdout: "<path>: node <old> -> <new>", "<path>: java <old> -> <new>",
-   "(current)" or "(unpinned)". Node: the newest LTS of https://nodejs.org/dist/index.json (an array of
-   objects with version, date and lts, which is false for a release that is not an LTS), without its v
-   when the file has none. Java: the newest general-availability release of the file's feature version
-   (the digits it starts with) in Temurin's list, https://api.adoptium.net/v3/assets/feature_releases/<n>/ga
-   (an array of objects with timestamp and version_data.semver), written as that semver. The lookups are
-   run by curl (a third-party tool; bats has no HTTP client). A file with a line "# unpinned: <reason>" is
-   left alone. It refuses (1, says why, moves nothing it has not already moved) a workflow or action file
+   directory (.nvmrc, .java-version, the node line of .tool-versions; not under node_modules or .git) by
+   the rule of the relock's own pin mover (repository-prototype's tools/repin): a pin moves to the highest
+   release of its line (Node's major version, Java's feature version) that is above it and at least 7
+   days old; else a release of a higher line (Node only) is "major, not moved"; else a younger release of
+   its line above it is "too new"; else it is "current". A pin never moves down. Each file is said on
+   stdout ("<path>: node <old> -> <new>", "<path>: java <old> (too new: <new>, <age> days old)", ...,
+   "<path>: (unpinned)"), and when REPIN_RECORDS is set (the relock's repin-command job) a move record
+   (kind node or java, the path, old, new, age in days, status; tab separated) is appended to that file,
+   which the relock renders as its pull request's "Moved by the repin command". Node: the releases of
+   https://nodejs.org/dist/index.json (objects with version, date and lts) whose lts is a string, the v
+   kept only when the file has one. Java: Temurin's general-availability releases of the file's feature
+   version, https://api.adoptium.net/v3/assets/feature_releases/<n>/ga (objects with timestamp and
+   version_data.semver), written as that semver (what setup-java's java-version-file matches). Versions
+   are ordered by their first four runs of digits. The lookups are run by curl (a third-party tool; bats
+   has no HTTP client), each answer at most 1 MiB. A file with a line "# unpinned: <reason>" is left
+   alone. It refuses (1, says why, moves nothing it has not already moved) a workflow or action file
    under .github with a literal node-version: or java-version:, a distribution: other than temurin when a
-   .java-version is there, a value that is not a version, a java line of a .tool-versions, a lookup that fails
-   or gives text that is not the shape, and a list with no release old enough. The clock is date -u; the
-   stand-ins of the tests are VERSION_PINS_TODAY (YYYY-MM-DD), VERSION_PINS_NODE_INDEX and VERSION_PINS_TEMURIN
-   (a prefix to which the feature version is added). Tests: src/version_tests.bats (bats test).
+   .java-version is there, a value that is not a version, a java line of a .tool-versions, a lookup that
+   fails or gives text that is not a list, a list with no release of the pin's line, and a pin above every
+   release of its line. The clock is date -u; the stand-ins of the tests are VERSION_PINS_TODAY
+   (YYYY-MM-DD), VERSION_PINS_NODE_INDEX and VERSION_PINS_TEMURIN (a prefix to which the feature version
+   is added). Tests: src/version_tests.bats (bats test).
 
    Exit 0: done. 1: a failure of the work (said on stdout as ::error::). 2: the
    arguments are not usable (a usage line on stderr). The arguments may hold at most
@@ -1175,46 +1183,200 @@ and _found {sz:nat}{n2:nat} .<sz>.
   | $J.json_obj(inner) => if nested then _find(inner, k2, "", false, out) else 2
   | _ => 2
 
-(* A release of Node's index qualifies when its lts is a string (an LTS line, the index says false
-   otherwise) and its date is on or before cutoff; its version is then appended to out *)
-fn _node_release {sz:nat} (entries: !$J.json_entries(sz), cutoff: int, out: !$B.builder_v >> $B.builder_v): bool = let
+(* ---- choosing a release: the rule of the relock's own repin (repository-prototype's
+   tools/repin, actions.bats) ---- *)
+
+(* The numbers of a version, compared in order: its first four runs of digits (a leading v and
+   the . + - between them are not numbers), ~1 for a run the version does not have, ~2 for a run
+   over 9 digits (a version this tool does not read). Temurin's semver 21.0.13+100000002.0.LTS (the
+   respin 21.0.13.1+2) is (21, 0, 13, 100000002), above 21.0.13+9.0.LTS's (21, 0, 13, 9). The
+   first number is the line: Node's major version, Java's feature version. *)
+typedef key = @(int, int, int, int)
+
+(* The n-th run of digits of [i, size) (counted from 0) as a key's number *)
+fun _field {l:agz}{cap:pos}{size:nat | size <= cap}{i:nat | i <= size} .<size - i>.
+  (view: !$A.borrow(byte, l, cap), size: int size, i: int i, n: int, in_run: bool, acc: int, count: int): int =
+  if i >= size then (if in_run && n = 0 then (if count > 9 then ~2 else acc) else ~1)
+  else let
+    val d = _digit_of(byte2int0($A.read<byte>(view, i)))
+  in
+    if d >= 0 then
+      (if n = 0 then _field(view, size, i + 1, 0, true, (if count < 9 then acc * 10 + d else acc), count + 1)
+       else _field(view, size, i + 1, n, true, acc, count))
+    else if in_run then
+      (if n = 0 then (if count > 9 then ~2 else acc)
+       else _field(view, size, i + 1, n - 1, false, 0, 0))
+    else _field(view, size, i + 1, n, false, acc, count)
+  end
+
+(* The key of the version [s, e) *)
+fn _key_in {l:agz}{cap:pos}{s,e:nat | s <= e; e <= cap}
+  (view: !$A.borrow(byte, l, cap), s: int s, e: int e): key =
+  @(_field(view, e, s, 0, false, 0, 0), _field(view, e, s, 1, false, 0, 0),
+    _field(view, e, s, 2, false, 0, 0), _field(view, e, s, 3, false, 0, 0))
+
+(* The key of the text (consumed) *)
+fn _key_of (text: $B.builder_v): key = let
+  val @(array, size) = $B.to_arr(text)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val k = _key_in(view, 0, size)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in k end
+
+(* Whether the key is a version's: a first number, and no run over 9 digits *)
+fn _key_ok (k: key): bool = k.0 >= 0 && k.1 >= ~1 && k.2 >= ~1 && k.3 >= ~1
+
+(* ~1, 0 or 1 as a is below, the same as or above b *)
+fn _compare (a: key, b: key): int =
+  if a.0 <> b.0 then (if a.0 < b.0 then ~1 else 1)
+  else if a.1 <> b.1 then (if a.1 < b.1 then ~1 else 1)
+  else if a.2 <> b.2 then (if a.2 < b.2 then ~1 else 1)
+  else if a.3 <> b.3 then (if a.3 < b.3 then ~1 else 1)
+  else 0
+
+(* The version of a release of the list appended to out: 1 when it is a string *)
+fn _version_text {sz:nat} (entries: !$J.json_entries(sz), java: bool, out: !$B.builder_v >> $B.builder_v): int =
+  if java then _find(entries, "version_data", "semver", true, out)
+  else _find(entries, "version", "", false, out)
+
+(* An object of the list as a release: whether it is one, its key and its day number. A release
+   of Node's index is one whose lts is a string (an LTS line; the index says false otherwise) with
+   a date; one of Temurin's list has a timestamp; both have a version this tool reads. *)
+fn _release {sz:nat} (entries: !$J.json_entries(sz), java: bool): @(bool, key, int) = let
   var lts : $B.builder_v = $B.create()
-  val has_lts = _find(entries, "lts", "", false, lts)
+  val has_lts = (if java then 1 else _find(entries, "lts", "", false, lts)): int
   val () = $B.builder_free(lts)
   var date : $B.builder_v = $B.create()
-  val has_date = _find(entries, "date", "", false, date)
+  val has_date = (if java then _find(entries, "timestamp", "", false, date)
+    else _find(entries, "date", "", false, date)): int
   val days = _days_of(date)
-in
-  if has_lts = 1 && has_date = 1 && days >= 0 && days <= cutoff then _find(entries, "version", "", false, out) = 1
-  else false
-end
+  var version : $B.builder_v = $B.create()
+  val has_version = _version_text(entries, java, version)
+  val k = _key_of(version)
+in @(has_lts = 1 && has_date = 1 && has_version = 1 && days >= 0 && _key_ok(k), k, days) end
 
-(* A release of Temurin's list qualifies when its timestamp is a date on or before cutoff; the
-   semver of its version_data is then appended to out *)
-fn _java_release {sz:nat} (entries: !$J.json_entries(sz), cutoff: int, out: !$B.builder_v >> $B.builder_v): bool = let
-  var date : $B.builder_v = $B.create()
-  val has_date = _find(entries, "timestamp", "", false, date)
-  val days = _days_of(date)
-in
-  if has_date = 1 && days >= 0 && days <= cutoff then _find(entries, "version_data", "semver", true, out) = 1
-  else false
-end
+(* The highest release seen of a kind: whether there is one, its key and its day number *)
+typedef best = @(bool, key, int)
 
-(* The first element of the list that qualifies (mode 0: a Node release, 1: a Temurin one);
-   its text is appended to out *)
-fun _pick {sz:nat} .<sz>.
-  (items: $J.json_list(sz), mode: int, cutoff: int, out: !$B.builder_v >> $B.builder_v): bool =
+fn _better (b: best, k: key, days: int): best =
+  if ~b.0 then @(true, k, days)
+  else if _compare(k, b.1) > 0 then @(true, k, days)
+  else b
+
+(* The releases of the list surveyed for the pin own: the highest of its line (top), the highest of
+   its line above it released on or before cutoff (candidate), and, for Node, the highest of a higher
+   line (major) *)
+fun _survey {sz:nat} .<sz>.
+  (items: $J.json_list(sz), java: bool, own: key, cutoff: int, top: best, candidate: best, major: best)
+  : @(best, best, best) =
+  case+ items of
+  | ~$J.json_list_nil() => @(top, candidate, major)
+  | ~$J.json_list_cons(value, rest) => let
+      val @(is_release, k, days) = (case+ value of
+        | $J.json_obj(entries) => _release(entries, java)
+        | _ => @(false, @(~1, ~1, ~1, ~1), ~1)): @(bool, key, int)
+      val () = $J.json_free(value)
+      val line = (is_release && k.0 = own.0): bool
+      val top2 = (if line then _better(top, k, days) else top): best
+      val candidate2 = (if line && _compare(k, own) > 0 && days <= cutoff
+        then _better(candidate, k, days) else candidate): best
+      val major2 = (if is_release && ~java && k.0 > own.0 then _better(major, k, days) else major): best
+    in _survey(rest, java, own, cutoff, top2, candidate2, major2) end
+
+(* The version of the first release of the list whose key is k, appended to out: whether there is one *)
+fun _text_of_key {sz:nat} .<sz>.
+  (items: $J.json_list(sz), java: bool, k: key, out: !$B.builder_v >> $B.builder_v): bool =
   case+ items of
   | ~$J.json_list_nil() => false
   | ~$J.json_list_cons(value, rest) => let
-      val qualifies = (case+ value of
-        | $J.json_obj(entries) => (if mode = 0 then _node_release(entries, cutoff, out)
-            else _java_release(entries, cutoff, out))
+      val found = (case+ value of
+        | $J.json_obj(entries) => let
+            val @(is_release, k2, _) = _release(entries, java)
+          in
+            if is_release && _compare(k2, k) = 0 then _version_text(entries, java, out) = 1 else false
+          end
         | _ => false): bool
       val () = $J.json_free(value)
     in
-      if qualifies then let val () = $J.json_list_free(rest) in true end
-      else _pick(rest, mode, cutoff, out)
+      if found then let val () = $J.json_list_free(rest) in true end
+      else _text_of_key(rest, java, k, out)
+    end
+
+(* An answer parsed: its list, or why it has none (1: not JSON, 2: JSON that is not a list) *)
+datavtype listed =
+  | listed_none of (int)
+  | {sz:nat} listed_some of ($J.json_list(sz))
+
+fn _listed {l:agz}{n:pos} (view: !$A.borrow(byte, l, n), size: int n): listed =
+  case+ $J.parse_text(view, size) of
+  | ~$R.err(error) => let val _ = $J.parse_error_pos(error) in listed_none(1) end
+  | ~$R.ok(root) => (case+ root of
+    | ~$J.json_arr(items) => listed_some(items)
+    | ~$J.json_null() => listed_none(2)
+    | ~$J.json_bool(_) => listed_none(2)
+    | ~$J.json_num(number, _, parsed) => let
+        val () = $R.option_discard<int>(parsed)
+        val () = $A.free<byte>(number)
+      in listed_none(2) end
+    | ~$J.json_str(text, _) => let val () = $A.free<byte>(text) in listed_none(2) end
+    | ~$J.json_obj(entries) => let val () = $J.json_entries_free(entries) in listed_none(2) end)
+
+(* What becomes of a pin, in the words of the relock's move records (tools/repin records.bats): it
+   moves to the highest release of its line that is above it and at least 7 days old; else a release
+   of a higher line (any age, Node only) is major, not moved; else a release of its line above it
+   (younger) is too new; else it is current. A pin never moves to a lower version. *)
+datatype pin_status =
+  | pin_moved of ()
+  | pin_major_not_moved of ()
+  | pin_too_new of ()
+  | pin_current of ()
+  | pin_failed of ()
+
+fn _status_words (status: pin_status): [n:nat] string n =
+  case+ status of
+  | pin_moved() => "moved"
+  | pin_major_not_moved() => "major, not moved"
+  | pin_too_new() => "too new"
+  | pin_current() => "current"
+  | pin_failed() => "failed"
+
+(* The decimal digits of number appended to out (0 when it is below 0), at most fuel of them *)
+fun _put_count {fuel:nat} .<fuel>. (out: !$B.builder_v >> $B.builder_v, number: int, fuel: int fuel): void =
+  if fuel <= 0 then ()
+  else if number >= 10 then let
+    val () = _put_count(out, number / 10, fuel - 1)
+  in _put(out, 48 + number - (number / 10) * 10) end
+  else _put(out, 48 + (if number < 0 then 0 else number))
+
+(* The whole days from the day number days to today, 0 when it is later *)
+fn _age (today: int, days: int): int = if today - days < 0 then 0 else today - days
+
+(* The pin own decided by the answer [0, size): why it failed (0: it did not; 1: not JSON; 2: not a
+   list; 3: no release of the pin's line; 4: a pin above every release of its line), the status, and
+   the release's age in days; the release's version (the new one; for current, the pin's own) is
+   appended to out *)
+fn _decide {l:agz}{n:pos}
+  (view: !$A.borrow(byte, l, n), size: int n, java: bool, own: key, today: int,
+   out: !$B.builder_v >> $B.builder_v): @(int, pin_status, int) =
+  case+ _listed(view, size) of
+  | ~listed_none(why) => @(why, pin_failed(), 0)
+  | ~listed_some(items) => let
+      val none = @(false, @(~1, ~1, ~1, ~1), 0): best
+      val @(top, candidate, major) = _survey(items, java, own, today - 7, none, none, none)
+      val @(why, status, release) = (if ~top.0 then @(3, pin_failed(), none)
+        else if _compare(top.1, own) < 0 then @(4, pin_failed(), none)
+        else if candidate.0 then @(0, pin_moved(), candidate)
+        else if major.0 then @(0, pin_major_not_moved(), major)
+        else if _compare(top.1, own) > 0 then @(0, pin_too_new(), top)
+        else @(0, pin_current(), top)): @(int, pin_status, best)
+    in
+      if why <> 0 then @(why, status, 0)
+      else (case+ _listed(view, size) of
+        | ~listed_none(again) => @(again, pin_failed(), 0)
+        | ~listed_some(again_items) =>
+            if _text_of_key(again_items, java, release.1, out) then @(0, status, _age(today, release.2))
+            else @(3, pin_failed(), 0))
     end
 
 (* The URL of Node's index: VERSION_PINS_NODE_INDEX (a stand-in), else nodejs.org's *)
@@ -1236,57 +1398,44 @@ fn _java_url {major:nat} (major: int major): $B.builder_v = let
     else _bput(out, "/ga?architecture=x64&image_type=jdk&os=linux&vendor=eclipse&page_size=20&sort_order=DESC&sort_method=DATE"))
 in out end
 
-(* The version a lookup gives: curl fetches the URL (a failure, an empty answer, text that is not
-   JSON of the shape and a list with no release old enough are each said and give an empty text).
-   mode 0: Node's index, 1: Temurin's list. *)
-fn _lookup {major:nat} (mode: int, major: int major, cutoff: int, out: !$B.builder_v >> $B.builder_v): void = let
-  val url = (if mode = 0 then _node_url() else _java_url(major)): $B.builder_v
+(* The pin own looked up (java: Temurin's list of its feature version major; else Node's index) and
+   decided (_decide): the status and the release's age, the release's version appended to out. curl
+   fetches the URL; a failure, an empty answer and an answer _decide refuses are each said on stderr
+   and give pin_failed. *)
+fn _lookup {major:nat} (java: bool, major: int major, own: key, today: int,
+  out: !$B.builder_v >> $B.builder_v): @(pin_status, int) = let
+  val url = (if java then _java_url(major) else _node_url()): $B.builder_v
   val status = _capture("curl", _a("--fail", _a("--silent", _a("--show-error", _a("--location",
     _a("--max-time", _a("60", $L.list_vt_cons(_argument(url), $L.list_vt_nil()))))))))
-  val shown = (if mode = 0 then _node_url() else _java_url(major)): $B.builder_v
-  fn fail (shown: $B.builder_v, reason: $B.builder_v): void = let
+  val shown = (if java then _java_url(major) else _node_url()): $B.builder_v
+  fn fail {reason_size:nat} (shown: $B.builder_v, reason: string reason_size): void = let
     var message : $B.builder_v = $B.create()
     val () = _bput(message, "version-pins: the lookup at ")
     val () = _append(message, shown)
     val () = _bput(message, " ")
-    val () = _append(message, reason)
+    val () = _bput(message, reason)
     val () = _put(message, 10)
   in _emit(message, true) end
 in
-  if status <> 0 then fail(shown, _builder_of("failed (curl did not answer, or answered an error)"))
+  if status <> 0 then let
+    val () = fail(shown, "failed (curl did not answer, or answered an error)")
+  in @(pin_failed(), 0) end
   else (case+ _load(_answer_path()) of
-    | ~loaded_none() => fail(shown, _builder_of("gave no answer, or one over 1 MiB"))
+    | ~loaded_none() => let
+        val () = fail(shown, "gave no answer, or one over 1 MiB")
+      in @(pin_failed(), 0) end
     | ~loaded_some(array, size) => let
         val @(frozen, view) = $A.freeze<byte>(array)
-        val found = (case+ $J.parse_text(view, size) of
-          | ~$R.err(error) => let
-              val _ = $J.parse_error_pos(error)
-              val () = fail(shown, _builder_of("gave text that is not JSON"))
-            in false end
-          | ~$R.ok(root) => (case+ root of
-            | ~$J.json_arr(items) => let
-                val picked = _pick(items, mode, cutoff, out)
-                val () = (if picked then $B.builder_free(shown)
-                  else fail(shown, _builder_of("has no release at least 7 days old")))
-              in picked end
-            | ~$J.json_null() => let val () = fail(shown, _builder_of("did not give a list")) in false end
-            | ~$J.json_bool(_) => let val () = fail(shown, _builder_of("did not give a list")) in false end
-            | ~$J.json_num(number, _, parsed) => let
-                val () = $R.option_discard<int>(parsed)
-                val () = $A.free<byte>(number)
-                val () = fail(shown, _builder_of("did not give a list"))
-              in false end
-            | ~$J.json_str(text, _) => let
-                val () = $A.free<byte>(text)
-                val () = fail(shown, _builder_of("did not give a list"))
-              in false end
-            | ~$J.json_obj(entries) => let
-                val () = $J.json_entries_free(entries)
-                val () = fail(shown, _builder_of("did not give a list"))
-              in false end)): bool
+        val @(why, decided, age) = _decide(view, size, java, own, today, out)
         val () = $A.drop<byte>(frozen, view)
         val () = $A.free<byte>($A.thaw<byte>(frozen))
-      in () end)
+        val () = (if why = 0 then $B.builder_free(shown)
+          else if why = 1 then fail(shown, "gave text that is not JSON")
+          else if why = 2 then fail(shown, "did not give a list")
+          else if why = 3 then (if java then fail(shown, "has no release of the pin's feature version")
+            else fail(shown, "has no LTS release of the pin's major version (an odd major is never an LTS)"))
+          else fail(shown, "has no release as high as the pin, so the pin is not a release it lists"))
+      in @(decided, age) end)
 end
 
 (* ---- the version files ---- *)
@@ -1369,18 +1518,6 @@ fun _leading_number {l:agz}{size:pos}{i:nat}{stop:nat | i <= stop; stop <= size}
     if d < 0 then acc else _leading_number(view, size, i + 1, stop, acc * 10 + d)
   end
 
-(* Whether [vs, ve) of the first view holds the same bytes as the first nsize of the second *)
-fn _same_value {l1,l2:agz}{c1,c2:pos}{s1:nat | s1 <= c1}{vs,ve:nat | vs <= ve; ve <= s1}{nsize:nat | nsize <= c2}
-  (old: !$A.borrow(byte, l1, c1), s1: int s1, vs: int vs, ve: int ve,
-   new: !$A.borrow(byte, l2, c2), nsize: int nsize): bool = let
-  fun loop {i:nat | i <= nsize} .<nsize - i>.
-    (old: !$A.borrow(byte, l1, c1), s1: int s1, vs: int vs,
-     new: !$A.borrow(byte, l2, c2), nsize: int nsize, i: int i): bool =
-    if i >= nsize then true
-    else if _at(old, s1, vs + i) <> byte2int0($A.read<byte>(new, i)) then false
-    else loop(old, s1, vs, new, nsize, i + 1)
-in ve - vs = nsize && loop(old, s1, vs, new, nsize, 0) end
-
 (* The text without a leading v, as a builder; the text consumed *)
 fn _without_v (text: $B.builder_v, strip: bool): $B.builder_v = let
   val @(array, size) = $B.to_arr(text)
@@ -1404,21 +1541,78 @@ fn _path_error {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{tail_size:nat
   val () = _put(message, 10)
 in _emit(message, true) end
 
-(* The line "<path>: <node or java> <old> -> <new>" (moved), or "<path>: <node or java> <old> (current)", to stdout *)
+(* The line "<path>: <node or java> <old> -> <new>" (moved), or "<path>: <node or java> <old> (<status>)"
+   with the release for major, not moved and too new, to stdout *)
 fn _report {l,l2,l3:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{n:pos}{vs,ve:nat | vs <= ve; ve <= n}{nsize:nat | nsize <= 524288}
   (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, java: bool,
    old: !$A.borrow(byte, l2, n), n: int n, vs: int vs, ve: int ve,
-   new: !$A.borrow(byte, l3, 524288), nsize: int nsize, moved: bool): void = let
+   new: !$A.borrow(byte, l3, 524288), nsize: int nsize, status: pin_status, age: int): void = let
   var line : $B.builder_v = $B.create()
   val () = _put_range(list, ls, le, size, line)
   val () = _bput(line, (if java then ": java " else ": node "))
   val () = _put_range(old, vs, ve, n, line)
-  val () = (if moved then let
-      val () = _bput(line, " -> ")
-    in _put_range(new, 0, nsize, 524288, line) end
-    else _bput(line, " (current)"))
+  val () = (case+ status of
+    | pin_moved() => let
+        val () = _bput(line, " -> ")
+      in _put_range(new, 0, nsize, 524288, line) end
+    | pin_current() => _bput(line, " (current)")
+    | pin_failed() => _bput(line, " (failed)")
+    | _ => let
+        val () = _bput(line, " (")
+        val () = _bput(line, _status_words(status))
+        val () = _bput(line, ": ")
+        val () = _put_range(new, 0, nsize, 524288, line)
+        val () = _bput(line, ", ")
+        val () = _put_count(line, age, 10)
+      in _bput(line, " days old)") end)
   val () = _put(line, 10)
 in _out(line) end
+
+(* The move record of the pin (repository-prototype's tools/repin format: kind, name, old, new, age,
+   status, tab separated) appended to the file REPIN_RECORDS names, when it is set (the relock's
+   repin-command job sets it): whether it was written, or REPIN_RECORDS is not set. The name is the
+   path without a leading "./". *)
+fn _record {l,l2,l3:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}{n:pos}{vs,ve:nat | vs <= ve; ve <= n}{nsize:nat | nsize <= 524288}
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, java: bool,
+   old: !$A.borrow(byte, l2, n), n: int n, vs: int vs, ve: int ve,
+   new: !$A.borrow(byte, l3, 524288), nsize: int nsize, status: pin_status, age: int): bool = let
+  var path : $B.builder_v = $B.create()
+  val is_set = _env("REPIN_RECORDS", path)
+in
+  if ~is_set then let val () = $B.builder_free(path) in true end
+  else let
+    var line : $B.builder_v = $B.create()
+    val () = _bput(line, (if java then "java\t" else "node\t"))
+    val name_start = (if le - ls >= 2 && _at(list, size, ls) = 46 && _at(list, size, ls + 1) = 47
+      then ls + 2 else ls): [s:nat | ls <= s; s <= le] int s
+    val () = _put_range(list, name_start, le, size, line)
+    val () = _put(line, 9)
+    val () = _put_range(old, vs, ve, n, line)
+    val () = _put(line, 9)
+    val () = _put_range(new, 0, nsize, 524288, line)
+    val () = _put(line, 9)
+    val () = _put_count(line, age, 10)
+    val () = _put(line, 9)
+    val () = _bput(line, _status_words(status))
+    val () = _put(line, 10)
+  in
+    case+ _open_log(path, $F.CreateOrAppend()) of
+    | ~$R.err(_) => let val () = $B.builder_free(line) in false end
+    | ~$R.ok(fd) => let
+        val @(array, used) = $B.to_arr(line)
+        val @(frozen, view) = $A.freeze<byte>(array)
+        val @(left, right) = $A.borrow_split<byte>(frozen, view, used)
+        val wrote = (if used >= 1 then (case+ $F.file_write(fd, left, used) of
+            | ~$R.err(_) => false
+            | ~$R.ok(_) => true) else true): bool
+        val closed = (case+ $F.file_close(fd) of
+          | ~$R.err(_) => false
+          | ~$R.ok(_) => true): bool
+        val () = $A.drop<byte>(frozen, $A.borrow_join<byte>(frozen, left, right))
+        val () = $A.free<byte>($A.thaw<byte>(frozen))
+      in wrote && closed end
+  end
+end
 
 (* The line "<path>: (unpinned)" to stdout *)
 fn _report_unpinned {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}
@@ -1432,7 +1626,7 @@ in _out(line) end
    .tool-versions): 0 when it was moved or is current or unpinned, 1 when it could not be, said on
    stderr. A line "<path>: <what> <old> -> <new>" (or "(current)", "(unpinned)") goes to stdout. *)
 fn _move_file {l:agz}{size:pos}{ls,le:nat | ls <= le; le <= size}
-  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, kind: int, cutoff: int): int = let
+  (list: !$A.borrow(byte, l, size), size: int size, ls: int ls, le: int le, kind: int, today: int): int = let
   var path : $B.builder_v = $B.create()
   val () = _put_range(list, ls, le, size, path)
 in
@@ -1457,41 +1651,51 @@ in
           else if ~_version_ok(view, n, vs, ve, kind = 1) then let
             val () = _path_error(list, size, ls, le, "holds a value that is not a version (digits and dots, with a v for node), so it is not moved; mark the file with a line '# unpinned: <reason>' to leave it")
           in 1 end
+          else if ~_key_ok(_key_in(view, vs, ve)) then let
+            val () = _path_error(list, size, ls, le, "holds a version with a number over 9 digits, which this tool does not compare")
+          in 1 end
           else let
             val has_v = (_at(view, n, vs) = 118): bool
+            val own = _key_in(view, vs, ve)
             var asked : $B.builder_v = $B.create()
-            val () = (if kind = 1 then _lookup(1, _leading_number(view, n, vs, ve, 0), cutoff, asked)
-              else _lookup(0, 0, cutoff, asked))
+            val @(decided, age) = (if kind = 1 then _lookup(true, _leading_number(view, n, vs, ve, 0), own, today, asked)
+              else _lookup(false, 0, own, today, asked)): @(pin_status, int)
             val looked = _without_v(asked, kind <> 1)
             var full : $B.builder_v = $B.create()
             val () = (if has_v && kind <> 1 then _put(full, 118) else ())
             val () = _append(full, looked)
             val @(narray, nsize) = $B.to_arr(full)
             val @(nfrozen, nview) = $A.freeze<byte>(narray)
-            val moved = (if nsize < 1 then let
-                val () = _path_error(list, size, ls, le, "was not moved: the lookup gave no version")
-              in 1 end
-              else if _same_value(view, n, vs, ve, nview, nsize) then let
-                val () = _report(list, size, ls, le, kind = 1, view, n, vs, ve, nview, nsize, false)
-              in 0 end
+            val written = (case+ decided of
+              | pin_failed() => let
+                  val () = _path_error(list, size, ls, le, "was not moved: its lookup failed (said above)")
+                in 1 end
+              | pin_moved() => let
+                  var content : $B.builder_v = $B.create()
+                  val () = _put_range(view, 0, vs, n, content)
+                  val () = _put_range(nview, 0, nsize, 524288, content)
+                  val () = _put_range(view, ve, n, n, content)
+                  var again : $B.builder_v = $B.create()
+                  val () = _put_range(list, ls, le, size, again)
+                in
+                  if _store(again, content) then 0
+                  else let
+                    val () = _path_error(list, size, ls, le, "cannot be written")
+                  in 1 end
+                end
+              | _ => 0): int
+            val recorded = (if written <> 0 then 1
               else let
-                var content : $B.builder_v = $B.create()
-                val () = _put_range(view, 0, vs, n, content)
-                val () = _put_range(nview, 0, nsize, 524288, content)
-                val () = _put_range(view, ve, n, n, content)
-                var again : $B.builder_v = $B.create()
-                val () = _put_range(list, ls, le, size, again)
+                val () = _report(list, size, ls, le, kind = 1, view, n, vs, ve, nview, nsize, decided, age)
               in
-                if _store(again, content) then let
-                  val () = _report(list, size, ls, le, kind = 1, view, n, vs, ve, nview, nsize, true)
-                in 0 end
+                if _record(list, size, ls, le, kind = 1, view, n, vs, ve, nview, nsize, decided, age) then 0
                 else let
-                  val () = _path_error(list, size, ls, le, "cannot be written")
+                  val () = _path_error(list, size, ls, le, "was looked up, but its move record cannot be added to the file REPIN_RECORDS names")
                 in 1 end
               end): int
             val () = $A.drop<byte>(nfrozen, nview)
             val () = $A.free<byte>($A.thaw<byte>(nfrozen))
-          in moved end
+          in recorded end
         end): int
       val () = $A.drop<byte>(frozen, view)
       val () = $A.free<byte>($A.thaw<byte>(frozen))
@@ -1575,23 +1779,23 @@ end
 (* The lines of the list of files from i on: mode 0 checks each workflow, mode 1 moves each version
    file; the first failure ends it *)
 fun _each {l:agz}{size:pos}{i:nat | i <= size} .<size - i>.
-  (list: !$A.borrow(byte, l, size), size: int size, i: int i, mode: int, cutoff: int, java: bool): int = let
+  (list: !$A.borrow(byte, l, size), size: int size, i: int i, mode: int, today: int, java: bool): int = let
   val e = _line_end(list, size, i)
   val status = (if e <= i then 0
     else if mode = 0 then
       (if _ends(list, size, i, e, ".yml") || _ends(list, size, i, e, ".yaml") then _check_workflow(list, size, i, e, java) else 0)
-    else if _ends(list, size, i, e, "/.nvmrc") then _move_file(list, size, i, e, 0, cutoff)
-    else if _ends(list, size, i, e, "/.java-version") then _move_file(list, size, i, e, 1, cutoff)
-    else if _ends(list, size, i, e, "/.tool-versions") then _move_file(list, size, i, e, 2, cutoff)
+    else if _ends(list, size, i, e, "/.nvmrc") then _move_file(list, size, i, e, 0, today)
+    else if _ends(list, size, i, e, "/.java-version") then _move_file(list, size, i, e, 1, today)
+    else if _ends(list, size, i, e, "/.tool-versions") then _move_file(list, size, i, e, 2, today)
     else 0): int
 in
   if status <> 0 then status
   else if e >= size then 0
-  else _each(list, size, e + 1, mode, cutoff, java)
+  else _each(list, size, e + 1, mode, today, java)
 end
 
-(* version-pins DIRECTORY: moves the version files under the directory; 0 when every one is moved
-   or current, 1 when something failed (said on stderr) *)
+(* version-pins DIRECTORY: moves the version files under the directory; 0 when every one was looked
+   up (whatever its status), 1 when something failed (said on stderr) *)
 fn _version_pins {l:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}
   (bytes: !$A.borrow(byte, l, 4096), start: int start, stop: int stop): int = let
   val today = _today()
@@ -1618,8 +1822,8 @@ in
       | ~loaded_some(array, n) => let
           val @(frozen, view) = $A.freeze<byte>(array)
           val java = _contains(view, n, 0, n, "/.java-version")
-          val checked = _each(view, n, 0, 0, today - 7, java)
-          val moved = (if checked = 0 then _each(view, n, 0, 1, today - 7, java) else checked): int
+          val checked = _each(view, n, 0, 0, today, java)
+          val moved = (if checked = 0 then _each(view, n, 0, 1, today, java) else checked): int
           val () = $A.drop<byte>(frozen, view)
           val () = $A.free<byte>($A.thaw<byte>(frozen))
         in moved end)
