@@ -1,0 +1,62 @@
+name: static files
+description: >-
+  An app's static files beside the generated app, in dist/pwa of the app's
+  directory (bats-lang/pwa#134, piece 2 of pwa#133): the pages of a directory
+  copied to dist/pwa/<name> (gen-pwa pages, pwa#243) and the app's public values
+  from a committed env file written as a JSON file (gen-pwa values, pwa#244).
+  Each step is one call of the app's own generator; the app names the directory,
+  the env file and the values, and every refusal is the generator's own, said
+  with its reason. Call it by commit, as e2e-setup is:
+  `uses: bats-lang/pwa/.github/actions/static-files@<sha>`, after the step that
+  runs the generator and made dist/pwa. A step runs only when its inputs are
+  given, and one given in part fails with the generator's usage.
+inputs:
+  generator:
+    description: >-
+      The app's gen-pwa binary (its build-pwa, as `gen-pwa test` is called),
+      relative to working-directory or absolute
+    required: true
+  working-directory:
+    description: The app's directory, the one whose dist/pwa receives the files
+    default: "."
+  pages-source:
+    description: The directory of static pages, relative to working-directory
+    default: ""
+  pages-name:
+    description: The name of the copy, dist/pwa/<name>; a path that leaves dist/pwa is refused
+    default: ""
+  env-file:
+    description: The committed env file the values are read from, relative to working-directory
+    default: ""
+  values-file:
+    description: The JSON file written to dist/pwa, its name only
+    default: ""
+  values:
+    description: >-
+      The values, whitespace separated, each NAME:KEY:FORM as gen-pwa values takes it: NAME the
+      env file's name, KEY the JSON key, FORM the form the value must have
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Copy the static pages into dist/pwa
+      if: inputs.pages-source != '' || inputs.pages-name != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: '"$GENERATOR" pages "$PAGES_SOURCE" "$PAGES_NAME"'
+      env:
+        GENERATOR: ${{ inputs.generator }}
+        PAGES_SOURCE: ${{ inputs.pages-source }}
+        PAGES_NAME: ${{ inputs.pages-name }}
+
+    # no globbing, so a form's brackets are not taken for a file pattern
+    - name: Write the public values into dist/pwa
+      if: inputs.env-file != '' || inputs.values-file != '' || inputs.values != ''
+      shell: bash --noprofile --norc -efo pipefail {0}
+      working-directory: ${{ inputs.working-directory }}
+      run: '"$GENERATOR" values "$ENV_FILE" "$VALUES_FILE" $VALUES'
+      env:
+        GENERATOR: ${{ inputs.generator }}
+        ENV_FILE: ${{ inputs.env-file }}
+        VALUES_FILE: ${{ inputs.values-file }}
+        VALUES: ${{ inputs.values }}
