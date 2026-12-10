@@ -212,6 +212,9 @@ fn test_limit_within_the_config_budget_is_accepted (): bool = _accepts("limit-wi
 (* the config object's own timeout, not one nested in it, in a comment or in a string *)
 fn test_limit_past_the_config_budget_is_refused (): bool = _refuses("limit-past-the-config-budget")
 
+(* test.setTimeout of an expression is a budget this lint cannot read: no limit below it is judged, not one guessed *)
+fn test_budget_written_as_an_expression_is_accepted (): bool = _accepts("budget-written-as-an-expression")
+
 (* a config timeout that is not a number written out is a budget this lint cannot read: refused, never guessed *)
 fn test_config_timeout_not_a_number_is_refused (): bool = _refuses("config-timeout-not-a-number")
 
