@@ -65,17 +65,28 @@ test('a file shared with the installed app is kept by bridge\'s service worker a
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 15000 });
-  const redirected = await page.evaluate(async () => {
-    const form = new FormData();
-    form.append('file', new File(['shared words'], 'shared.txt', { type: 'text/plain' }));
-    const r = await fetch('share-target', { method: 'POST', body: form, redirect: 'manual' });
-    return r.type;
+  const cacheSize = () => page.evaluate(async () => (await (await caches.open('bats-shared')).keys()).length);
+  // a form submission is a navigation, as the browser makes for the manifest's share_target
+  await page.evaluate(() => {
+    const form = document.createElement('form');
+    form.id = 'share-form';
+    form.method = 'POST';
+    form.enctype = 'multipart/form-data';
+    form.action = 'share-target';
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.name = 'file';
+    input.id = 'share-file';
+    form.append(input);
+    document.body.append(form);
   });
-  expect(redirected).toBe('opaqueredirect');
-  // kept by bridge's worker, in its own cache
-  expect(await page.evaluate(async () => (await (await caches.open('bats-shared')).keys()).length)).toBe(1);
-  await page.goto('/?shared=1');
+  await page.setInputFiles('#share-file', { name: 'shared.txt', mimeType: 'text/plain', buffer: Buffer.from('shared words') });
+  const redirected = page.waitForRequest(r => r.url().endsWith('/?shared=1'));
+  await page.evaluate(() => document.getElementById('share-form').requestSubmit());
+  await redirected;
   await expect(page.locator('#opened')).toHaveText('shared.txt');
+  // kept by bridge's worker in its own cache, and taken out of it when handed to the app
+  await expect.poll(cacheSize).toBe(0);
   expect(await page.evaluate(() => location.search)).toBe('');
 });
 

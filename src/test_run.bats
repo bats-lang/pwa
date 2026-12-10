@@ -20,8 +20,8 @@
       ffmpeg (video recording only) are not checked, and Playwright
       reports a missing one when a test launches it. Nothing is
       downloaded, and a missing or older one is said with both revisions.
-   3. The workers: half the cores (Playwright's default) divided by the
-      slots, at least 1.
+   3. The workers: the cores divided by the slots, at least 1 (measured,
+      bats-lang/pwa#364, keyword: workers measured).
    4. The tests tagged @serial run alone on one worker, then the others
       on those workers; a --grep or --workers of the caller's makes it
       one run, as given.
@@ -627,13 +627,16 @@ in @(found, text) end
    3. The workers
    ============================================================ *)
 
+(* One worker per core of the slot, not Playwright's half (keyword: workers measured, bats-lang/pwa#364): quire's sync
+   group on a 4-core ubuntu-24.04 runner, three runs each, all 389 passed: 2 workers 11.6m, 14.1m, 10.6m; 3 workers
+   12.6m, 10.0m, 8.6m; 4 workers 8.4m, 8.1m, 7.7m (Playwright's `passed (T)`; the figures and run links are on the issue) *)
 fn _workers (slots: int): int = let
   var b : $B.builder_v = $B.create()
   val _ = _sh("getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2", $L.list_vt_nil(), b)
   val cores = _number_of(b)
   val c1 = (if cores < 1 then 1 else cores): int
   val s1 = (if slots < 1 then 1 else slots): int
-  val per = c1 / (2 * s1)
+  val per = c1 / s1
 in if per < 1 then 1 else per end
 
 (* ============================================================

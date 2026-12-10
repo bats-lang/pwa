@@ -188,14 +188,6 @@ staload GW = "./gradle_wrapper.sats"
    (bats-lang/quire#247). Fails when a text never shows, a file is not
    handed over once, the app crashes, or the page logs an error to the
    console. *)
-(* build_smoke_test_script_font_scale_devtools (bats-lang/pwa#154, pwa#201; android-smoke): the smoke script, and with the text shown it plays the system font scale 1.3 and 2.0 on the emulator and fails unless the page's text is about that many times as high as at 1.0 (the shell sets no textZoom, so the scale reaches the page) and fits the window. shown()
-   asks the page over DevTools whether it is visible and holds the text, as uiautomator's tree
-   stays partial on a slow emulator. Its text is longer, so its bound is 16000. The form
-   create_android_locked writes. *)
-(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_probes, which adds the probes of pwa#205; this keeps its type and its text, removed by bats-lang/pwa#218 *)
-#pub fn build_smoke_test_script_font_scale_devtools {ni:nat | ni < 256}{n:nat | n + 16000 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 16000] $B.builder(m), app_id: string ni): void
-
 (* a long press and taps at the points the app's probe files name (android-smoke, pwa#205) *)
 (* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_printed, which opens the app and plays the probes at each font scale (pwa#267); this keeps its type and its text, removed by bats-lang/pwa#270 *)
 #pub fn build_smoke_test_script_probes {ni:nat | ni < 256}{n:nat | n + 18560 <= $B.BUILDER_CAP}
@@ -1621,17 +1613,6 @@ fn _smoke_tail_b {n:nat | n + 180 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "fi\n")
   val () = $B.bput(b, "exit $status\n")
 in end
-
-implement build_smoke_test_script_font_scale_devtools (b, app_id) = let
-  val () = _smoke_head_a1(b, app_id)
-  val () = _smoke_unlock(b)
-  val () = _smoke_head_a2(b)
-  val () = _smoke_shown_devtools(b)
-  val () = _smoke_head_b(b)
-  val () = _smoke_font_scale(b)
-  val () = _smoke_tail_a(b)
-  val () = _smoke_never_devtools(b)
-in _smoke_tail_b(b) end
 
 implement build_smoke_test_script_probes (b, app_id) = let
   val () = _smoke_head_a1(b, app_id)
