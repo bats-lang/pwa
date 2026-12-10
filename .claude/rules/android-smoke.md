@@ -235,7 +235,7 @@ paths:
 * **Overlap, not an in-place change (pwa#202).** The new text did not fit the published
   `n + 15000` of the old font scale form (head 10400 to about 10900 bytes),
   and a published bound is part of the type a dependent compiles against. So the fix was
-  the new form `build_smoke_test_script_font_scale_devtools` (`n + 16000`) beside it, which
+  the new form (`n + 16000`) beside it, which
   `create_android_locked` writes and so which every app build's `smoke-test.sh` is, and the
   old form (it polled `uiautomator dump`) was kept for one published version and removed by
   bats-lang/pwa#203 (the form without the font scale step was removed by #189), with its
@@ -264,7 +264,7 @@ paths:
 * The activity is recreated by a font scale (see the file hand-over steps), so each
   scale is probed again until the answer is right, 15 tries 2 s apart: a page that
   is still loading, or still at the old scale, is not a failure, the last answer is.
-* `build_smoke_test_script_font_scale_devtools` is the form of this step `create_android_locked` once wrote;
+* The old font scale form is the form of this step `create_android_locked` once wrote;
   `tests/android-smoke-dom/check.sh` plays the step against the stand-in
   `adb` (it records the scale set) and `server.py`, whose probe answers a line
   20 px times the scale: passes; the line staying at 20 px (a shell with
@@ -298,7 +298,7 @@ paths:
 * The wait (pwa#207, and not the whole cause: quire run 47175876643 passed it and was relaunched 0.7 s after system_server's user-completed event, which comes 5 s after the unlock, so `build_smoke_test_script_scaled_probes_completed` also waits for that event's log line, `check.sh` case 12, pwa#357): `sys.boot_completed` is set by system_server before user 0 is
   unlocked, and the unlock (`ssm.onCompletedEventUser-0_{|Unlocked|}_...`, the theme overlays
   SystemUI writes, the user-completed boot work) runs after it, so the first launch of 57.8 was
-  inside it. The smoke form of pwa#207 (`build_smoke_test_script_font_scale_devtools`) waits, after
+  inside it. The smoke form of pwa#207 (the old font scale form, now removed) waits, after
   `sys.boot_completed` and before the broadcast queue drains, until `adb shell am
   get-started-user-state 0` prints `RUNNING_UNLOCKED` (`ActivityManagerShellCommand`
   `get-started-user-state`, the state `UserController` reaches when the user is unlocked); the old
@@ -329,8 +329,6 @@ paths:
   else the names it missed. Anything but `true` fails the run with a line starting `Taps:` that
   names the missed buttons. A line that is not a name and a point, no line at all, and one of the
   two files without the other fail it too (an app's mistake is not skipped).
-* Overlap (pwa#202's rule): `build_smoke_test_script_font_scale_devtools` keeps its type and text
-  beside the new form, and `tests/dynamic/smoke-compat` calls it (removal: pwa#218).
 * `tests/android-smoke-dom/check.sh` case 9 plays it: `server.py` answers a probe whose first
   line is `// stand-in answer` with the lines after it. Each class has a case that fails when the
   class occurs (a tap dropped, a result ignored, a short press, a probe that answers nothing
