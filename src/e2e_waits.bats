@@ -20,7 +20,8 @@
      `clearTimeout(limit)` is within 15 lines either side of it, and a sleep when it is never cleared;
    * `setCPUThrottlingRate`, which makes a test slow to widen a race instead of holding its step open;
    * a limit `timeout: N` (N a number written out) with N greater than the test's budget: the wait outlasts the
-     test it is in. The budget is the M of the last `test.setTimeout(M)` above the line in the file, else the config's
+     test it is in. The budget is the M of the last `test.setTimeout(M)` above the line in the file (an M that is not a
+     number written out is a budget this lint cannot read, and no limit is judged below it), else the config's
      own timeout, else Playwright's default of 30000 ms; a budget of 0 is no timeout, and no limit is judged under it.
      The config is ROOT's first playwright.config.ts, .js, .mts, .mjs, .cts or .cjs (Playwright's order), and its
      timeout is the `timeout: N` key of brace depth 1, the config object's own (a key nested in it, a comment and a
@@ -599,7 +600,15 @@ fun read_digits {l:agz}{m:pos}{n:nat | n <= m}{e:nat | e <= n}{i:nat | i <= e} .
   else if count = 0 then ~1
   else acc
 
-(* The M of `test.setTimeout(M)` on the line, or -1 *)
+(* Every byte of a[from, upto) is a digit, and there is one *)
+fun all_digits {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n}{upto:nat | upto <= n} .<n - i>.
+  (a: !$A.arr(byte, l, m), n: int n, i: int i, upto: int upto): bool =
+  if i >= upto then true
+  else if is_digit(byte_in(a, n, i)) then (if i + 1 <= n then all_digits(a, n, i + 1, upto) else false)
+  else false
+
+(* The M of `test.setTimeout(M)` on the line (M a number written out, then the closing parenthesis), -1 when the line
+   has no test.setTimeout, -2 when its argument is anything else (testInfo.timeout + 120000): a budget this lint cannot read *)
 fn budget_of_line {l:agz}{m:pos}{n:nat | n <= m}{e:nat | e <= n}{p:nat | p <= e}
   (a: !$A.arr(byte, l, m), n: int n, e: int e, p: int p): int = let
   val j = find_text(a, n, e, p, "test.setTimeout")
@@ -608,7 +617,15 @@ in
   else let
     val k = skip_ws(a, n, e, j + 15)
   in
-    if k < e && byte_in(a, n, k) = 40 then read_digits(a, n, e, skip_ws(a, n, e, k + 1), 0, 0) else ~1
+    if k < e && byte_in(a, n, k) = 40 then let
+      val d = skip_ws(a, n, e, k + 1)
+      val r = run_end_loop(a, n, e, d, false)
+      val after = skip_ws(a, n, e, r)
+    in
+      if r > d && after < e && byte_in(a, n, after) = 41 && all_digits(a, n, d, r) then read_digits(a, n, e, d, 0, 0)
+      else ~2
+    end
+    else ~1
   end
 end
 
@@ -710,8 +727,9 @@ fun waits_pass {lr:agz}{rn:nat | rn <= 8191}{l:agz}{m:pos}{n:nat | n <= m}{p:nat
   val () = (if is_comment_line(a, n, e, p) then ()
     else let
       val b = budget_of_line(a, n, e, p)
-      (* test.setTimeout(0) is no timeout: no limit is judged below it *)
-      val () = (if b > 0 then !g_budget := b else if b = 0 then !g_budget := ~1 else ())
+      (* test.setTimeout(0) is no timeout, and a budget written as an expression is one this lint cannot read: no limit
+         is judged below either *)
+      val () = (if b > 0 then !g_budget := b else if b = 0 || b = ~2 then !g_budget := ~1 else ())
     in say_line(rel, rn, a, n, e, p, number) end)
 in
   if e >= n then () else waits_pass(rel, rn, a, n, e + 1, number + 1)
@@ -880,13 +898,6 @@ fun comment_end {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n} .<n - i>.
   if i >= n then n
   else if byte_in(a, n, i) = 42 && byte_in(a, n, i + 1) = 47 then (if i + 2 <= n then i + 2 else n)
   else comment_end(a, n, i + 1)
-
-(* Every byte of a[from, upto) is a digit, and there is one *)
-fun all_digits {l:agz}{m:pos}{n:nat | n <= m}{i:nat | i <= n}{upto:nat | upto <= n} .<n - i>.
-  (a: !$A.arr(byte, l, m), n: int n, i: int i, upto: int upto): bool =
-  if i >= upto then true
-  else if is_digit(byte_in(a, n, i)) then (if i + 1 <= n then all_digits(a, n, i + 1, upto) else false)
-  else false
 
 (* The value of a `timeout:` key whose colon is at j: the number written out after it, ended by a comma, a closing brace
    or the end of the text; -2 when the value is anything else *)
