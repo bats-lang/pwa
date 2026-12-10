@@ -656,6 +656,12 @@ datatype run_end =
   | KeeperAbsent      (* node could not be started *)
   | KeeperStatusUnread (* the keeper's exit status could not be read: killed by a signal, or waitpid failed *)
 
+(* The tag of a timed test (keyword: timed tag): the tests that carry it
+   run alone on one worker (the serial run's --grep), and the page watch
+   leaves the DevTools debugger off for their pages, so their wasm runs the
+   tiers a user's browser runs (bats-lang/pwa#377). One constant, for both. *)
+#define TIMED_TAG "@serial"
+
 (* The keeper: serves argv[1] (dist/pwa) on 127.0.0.1 at a port the
    kernel picks, runs argv[2] with the rest in its own process group with
    PWA_TEST_BASE_URL and PWA_TEST_PORT, and exits with its status: 0 if
@@ -774,7 +780,9 @@ fn _json_entries (timed: bool, kind: run_kind, timings: $B.builder_v): $L.listv(
    It wraps the launch of the project's own playwright-core, so every
    browser a test gets is watched with no import in a spec: each page is
    armed (a DevTools session with the debugger on and every breakpoint
-   off), asked to evaluate 1 every 2 s, and captured when it does not
+   off; in a test tagged TIMED_TAG the debugger stays off until a capture,
+   since with it on V8 runs every wasm function in its debugging tier,
+   bats-lang/pwa#377), asked to evaluate 1 every 2 s, and captured when it does not
    answer in 5 s or when its test is near its timeout: the V8 pause frames
    (else a 2 s CPU profile), the page's recent console, errors and
    requests, and the runner's load, in <evidence dir>/<project>-<test>-<n>.json.
@@ -786,6 +794,9 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "'use strict';\n")
   val () = _bput(out, "const fs = require('fs'), os = require('os'), path = require('path');\n")
   val () = _bput(out, "const DIR = process.env.PWA_TEST_EVIDENCE_DIR;\n")
+  val () = _bput(out, "const TIMED_TAG = '")
+  val () = _bput(out, TIMED_TAG)
+  val () = _bput(out, "';\n")
   val () = _bput(out, "const ANSWER_MS = 5000, PROBE_MS = 2000, SCAN_MS = 500, CMD_MS = 2000, PAUSE_MS = 3000, PROFILE_MS = 2000, MARGIN_MS = 15000;\n")
   val () = _bput(out, "const say = (text) => { try { console.error('gen-pwa test: ' + text); } catch (e) { /* stderr gone */ } };\n")
   val () = _bput(out, "const why = (e) => String((e && e.message) || e).slice(0, 300);\n")
@@ -812,15 +823,15 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "const small = (file) => { try { return fs.readFileSync(file, 'utf8').slice(0, 2000); } catch (e) { return 'not available: ' + String((e && e.code) || e); } };\n")
   val () = _bput(out, "const loadNow = () => ({ at: Date.now(), loadavg: os.loadavg(), cpus: os.cpus().length, freeMemory: os.freemem(), pressure: { cpu: small('/proc/pressure/cpu'), memory: small('/proc/pressure/memory'), io: small('/proc/pressure/io') } });\n")
   val () = _bput(out, "const arm = async (page, chromium) => {\n")
-  val () = _bput(out, "  const armed = { session: null, scripts: new Map(), error: null, taking: false };\n")
+  val () = _bput(out, "  const info = running();\n")
+  val () = _bput(out, "  const armed = { session: null, scripts: new Map(), error: null, taking: false, debugging: false, timed: Boolean(info && info.tags.includes(TIMED_TAG)) };\n")
   val () = _bput(out, "  if (!chromium) { armed.error = 'not available: the browser is not Chromium (no DevTools session)'; return armed; }\n")
   val () = _bput(out, "  try {\n")
   val () = _bput(out, "    const session = await page.context().newCDPSession(page);\n")
   val () = _bput(out, "    armed.session = session;\n")
   val () = _bput(out, "    session.on('Debugger.scriptParsed', (e) => { if (e.url) armed.scripts.set(e.scriptId, e.url); });\n")
   val () = _bput(out, "    session.on('Debugger.paused', () => { if (!armed.taking) session.send('Debugger.resume').catch(() => {}); });\n")
-  val () = _bput(out, "    await session.send('Debugger.enable');\n")
-  val () = _bput(out, "    await session.send('Debugger.setBreakpointsActive', { active: false });\n")
+  val () = _bput(out, "    if (!armed.timed) { await session.send('Debugger.enable'); await session.send('Debugger.setBreakpointsActive', { active: false }); armed.debugging = true; }\n")
   val () = _bput(out, "  } catch (e) { armed.session = null; armed.error = 'not available: ' + why(e); }\n")
   val () = _bput(out, "  return armed;\n")
   val () = _bput(out, "};\n")
@@ -841,7 +852,13 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "const stacks = async (armed) => {\n")
   val () = _bput(out, "  if (!armed.session) return { pause: armed.error || 'not available: the page was not armed' };\n")
   val () = _bput(out, "  const s = armed.session; armed.taking = true;\n")
+  val () = _bput(out, "  const enabling = !armed.debugging;\n")
   val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    if (enabling) {\n")
+  val () = _bput(out, "      const on = await within(s.send('Debugger.enable'), CMD_MS);\n")
+  val () = _bput(out, "      if (!on.answered || on.error) return { pause: 'not available: the debugger was off (a test tagged ' + TIMED_TAG + ') and Debugger.enable ' + (on.error || 'was not answered within ' + CMD_MS + ' ms'), profile: await profile(s) };\n")
+  val () = _bput(out, "      await within(s.send('Debugger.setBreakpointsActive', { active: false }), CMD_MS);\n")
+  val () = _bput(out, "    }\n")
   val () = _bput(out, "    const paused = new Promise((resolve) => s.once('Debugger.paused', resolve));\n")
   val () = _bput(out, "    const sent = await within(s.send('Debugger.pause'), CMD_MS);\n")
   val () = _bput(out, "    const event = await within(paused, PAUSE_MS);\n")
@@ -852,12 +869,12 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "      return { pause: { reason: event.value.reason, frames } };\n")
   val () = _bput(out, "    }\n")
   val () = _bput(out, "    return { pause: 'not available: no pause within ' + PAUSE_MS + ' ms (the command ' + (sent.answered ? 'was answered' : 'was not answered') + ')', profile: await profile(s) };\n")
-  val () = _bput(out, "  } catch (e) { return { pause: 'not available: ' + why(e) }; } finally { armed.taking = false; }\n")
+  val () = _bput(out, "  } catch (e) { return { pause: 'not available: ' + why(e) }; } finally { armed.taking = false; if (enabling) await within(s.send('Debugger.disable'), CMD_MS); }\n")
   val () = _bput(out, "};\n")
   val () = _bput(out, "const running = () => {\n")
   val () = _bput(out, "  try {\n")
   val () = _bput(out, "    const i = require(require.resolve('@playwright/test', { paths: [process.cwd()] })).test.info();\n")
-  val () = _bput(out, "    return { id: i.testId, title: i.titlePath.join(' '), project: (i.project && i.project.name) || 'test', timeout: i.timeout };\n")
+  val () = _bput(out, "    return { id: i.testId, title: i.titlePath.join(' '), project: (i.project && i.project.name) || 'test', timeout: i.timeout, tags: Array.isArray(i.tags) ? i.tags : [] };\n")
   val () = _bput(out, "  } catch (e) { return null; }\n")
   val () = _bput(out, "};\n")
   val () = _bput(out, "const numbers = new Map();\n")
@@ -879,7 +896,7 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    const armed = (await within(entry.armed, CMD_MS)).value || { session: null, scripts: new Map(), error: 'not available: the page stopped answering before its debugger was enabled' };\n")
   val () = _bput(out, "    let url = ''; try { url = page.url(); } catch (e) { url = 'not available: ' + why(e); }\n")
   val () = _bput(out, "    const found = await stacks(armed);\n")
-  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
+  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, debugger: !armed.session ? 'not armed (the pause says why)' : armed.timed ? 'off from the page creation (a test tagged ' + TIMED_TAG + ', bats-lang/pwa#377), enabled for this capture' : 'on from the page creation', ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const probe = async (page, entry) => {\n")
   val () = _bput(out, "    while (!stopped && !page.isClosed()) {\n")
@@ -968,9 +985,9 @@ fn _run (kind: run_kind, workers: int): run_end = let
     $L.list_vt_cons(_arg_s("-e"), $L.list_vt_cons(_arg_s("node"), $L.list_vt_nil()))))))
   val acc = (case+ kind of
     | SerialRun() => $L.list_vt_cons(_arg_s("--pass-with-no-tests"), $L.list_vt_cons(_workers_arg(1),
-        $L.list_vt_cons(_arg_s("@serial"), $L.list_vt_cons(_arg_s("--grep"), acc))))
+        $L.list_vt_cons(_arg_s(TIMED_TAG), $L.list_vt_cons(_arg_s("--grep"), acc))))
     | ParallelRun() => $L.list_vt_cons(_arg_s("--pass-with-no-tests"), $L.list_vt_cons(_workers_arg(workers),
-        $L.list_vt_cons(_arg_s("@serial"), $L.list_vt_cons(_arg_s("--grep-invert"), acc))))
+        $L.list_vt_cons(_arg_s(TIMED_TAG), $L.list_vt_cons(_arg_s("--grep-invert"), acc))))
     | AsGiven() => $L.list_vt_cons(_workers_arg(workers), acc)): $L.listv($P.arg_entry)
   val acc = (if timed then $L.list_vt_cons(_arg_s("--reporter=list,json"), acc) else acc): $L.listv($P.arg_entry)
   val @(acc, _) = _push_user(bv_b, user, k, acc, false)
