@@ -1,6 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
-// The project tier.sh runs under gen-pwa test (bats-lang/pwa#377): the
+// The project the bats test test_wasm_tiers_under_the_watch (tests/static-pages)
+// runs under gen-pwa test (bats-lang/pwa#377): the
 // example's app, served by gen-pwa test at PWA_TEST_BASE_URL, in a Chromium
 // that lets the spec ask V8 which tier each wasm function is in
 export default defineConfig({
