@@ -21,7 +21,7 @@
 # it fails when a job did not pass, unless fail-on-finding is false (the pull request's own scratch
 # caller, which hangs on purpose, says so).
 #
-# Artifacts are the run's, shared by every call of this workflow in it (check.yml calls it twice), so
+# Artifacts are the run's, shared by every call of this workflow in it (hunt-check.yml calls it twice), so
 # each call's names carry K, the check run id of its own tool job (job.check_run_id): hunt-tool-K and
 # hunt-K-result-I. Without it a call read another's results (pwa#345's hunt-passing read hunt-mixed's).
 #

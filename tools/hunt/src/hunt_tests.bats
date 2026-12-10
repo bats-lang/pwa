@@ -1,5 +1,5 @@
 (* hunt_tests -- the tests of hunt (bats-lang/pwa#235; area keyword hunt), run by `bats test` in
-   tools/hunt after `bats build` (check.yml's `hunt tool` step), as tools/android-sdk-pins's
+   tools/hunt after `bats build` (hunt-check.yml's `hunt-tool` job), as tools/android-sdk-pins's
    are: each case runs the built dist/debug/hunt with its standard output and error in the
    files stdout and stderr of a directory of its own under build/hunt-tests/, and compares its
    status and what it wrote with the exact text it must write.
