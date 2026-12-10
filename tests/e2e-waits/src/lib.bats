@@ -204,8 +204,16 @@ fn test_cleared_handle_is_accepted (): bool = _accepts("handle-cleared-limit")
 
 fn test_zero_delay_is_accepted (): bool = _accepts("zero-delay-yield")
 
-(* a file with no test.setTimeout above a limit has no budget this lint can read, so no limit is judged *)
-fn test_limit_without_a_budget_is_accepted (): bool = _accepts("limit-without-a-budget")
+(* with no test.setTimeout above a limit, the budget is the config's timeout, and Playwright's default of 30000 ms with no config *)
+fn test_limit_past_the_default_budget_is_refused (): bool = _refuses("limit-past-the-default-budget")
+
+fn test_limit_within_the_config_budget_is_accepted (): bool = _accepts("limit-within-the-config-budget")
+
+(* the config object's own timeout, not one nested in it, in a comment or in a string *)
+fn test_limit_past_the_config_budget_is_refused (): bool = _refuses("limit-past-the-config-budget")
+
+(* a config timeout that is not a number written out is a budget this lint cannot read: refused, never guessed *)
+fn test_config_timeout_not_a_number_is_refused (): bool = _refuses("config-timeout-not-a-number")
 
 fn test_arrow_sleep_is_refused (): bool = _refuses("arrow-sleep")
 

@@ -1,4 +1,4 @@
 import { test, expect } from '@playwright/test';
-test('no test.setTimeout above: the budget is the config\'s, not read', async ({ page }) => {
+test('the config\'s timeout is the budget', async ({ page }) => {
   await expect.poll(() => page.title(), { timeout: 240000 }).toBe('x');
 });
