@@ -229,12 +229,6 @@ jobs:
       - name: gen-pwa test
         run: tests/test-command/check.sh example/dist/debug/build-pwa example/dist/pwa
 
-      # the page watch and V8's wasm tiers (bats-lang/pwa#377): under gen-pwa test, with the real
-      # Playwright and Chromium, a test tagged @serial runs the app's wasm with no debug function,
-      # and an untagged test has the debugger on from its page's creation
-      - name: gen-pwa test, the wasm tiers under the page watch
-        run: tests/test-command/tier.sh example/dist/debug/build-pwa example/dist/pwa example/node_modules
-
       # gen-pwa pages (bats-lang/pwa#243): the tree copied byte for byte, and each refusal, a bats test of the built binary
       - name: gen-pwa pages
         run: (cd tests/static-pages && bats test --repository $HOME/repository)

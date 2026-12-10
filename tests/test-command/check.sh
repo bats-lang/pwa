@@ -15,6 +15,7 @@
 # Playwright that exits 70, 71 or 143 is a failed run, and a keeper killed
 # by a signal is said as one whose exit status could not be read (bats-lang/pwa#84);
 # a lock that cannot be taken is refused and said, nothing run (bats-lang/pwa#155).
+# First, tier.sh with the example's real Playwright (bats-lang/pwa#377).
 # usage: tests/test-command/check.sh <gen-pwa binary> <built dist/pwa>
 set -eu
 GEN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -23,6 +24,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d)
 cleanup() { pkill -f "$TMP/fake-pw" 2>/dev/null || true; rm -rf "$TMP"; }
 trap cleanup EXIT
+# the page watch and V8's wasm tiers (bats-lang/pwa#377): the real Playwright and Chromium of
+# the example's node_modules, run before the stand-in below is set in the environment
+"$HERE/tier.sh" "$GEN" "$PWA" "$HERE/../../example/node_modules"
 P=$TMP/proj
 mkdir -p "$P/dist" "$P/node_modules/playwright-core" "$TMP/browsers/chromium_headless_shell-1194"
 cp -R "$PWA" "$P/dist/pwa"
