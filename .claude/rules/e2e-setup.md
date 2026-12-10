@@ -70,36 +70,45 @@ ever), a lock out of sync, a missing lock, the minimum and the key; the
 `check` job runs it, and the example is the action's first user (its
 `package-lock.json` is committed for that).
 
-## The version pins (pwa#144, keyword: version-pins)
+## The AddressSanitizer build (`asan-url`, `asan-sha256`, pwa#236, piece 5 of pwa#132; keyword: asan)
 
-`e2e-setup version-pins DIRECTORY` moves the Node and Java version files that Dependabot does not read
-(owner's decisions, 2026-10-20: the tool is bats and lives in pwa, no Renovate App; the versions live in
-`.nvmrc` and `.java-version`, outside `.github`, so the relock's `regenerate` hook can edit them). It is CI
-tooling: it changes nothing pwa generates and nothing an app runs, and adds no capability.
+An app that runs its first screen under Chromium's public AddressSanitizer build (a memory error in the
+browser named where a release build hangs or dies later, quire#575) had two steps of its own: a download
+and a run. The download is now two inputs of the action and one subcommand of the tool, `e2e-setup asan`,
+and the app's step is the call of its test with `QUIRE_BROWSER_EXECUTABLE` (or its own variable) set to the
+output `asan-browser`.
 
-* **Which tool moves which pin.** The daily relock moves the compiler, the repository and the workflow pins;
-  Dependabot moves the actions and the npm lock; `version-pins` moves `.nvmrc`, `.java-version` and the node
-  line of `.tool-versions`. Each repository's relock passes it as `regenerate` with its version files as
-  `regenerate-paths` (one pull request per repository, after this one).
-* **Sources (research, 2026-12-01).** Node: `https://nodejs.org/dist/index.json`, newest first, each
-  `{"version":"v26.13.1","date":"2026-11-20","lts":"Krypton" or false,...}`; the answer is the first release
-  with a string `lts` whose date is 7 or more days before today (Dependabot's cooldown). Java:
-  `https://api.adoptium.net/v3/assets/feature_releases/<n>/ga?architecture=x64&image_type=jdk&os=linux&vendor=eclipse&page_size=20&sort_order=DESC&sort_method=DATE`,
-  each `{"timestamp":"2026-11-18T15:41:19Z","version_data":{"semver":"21.0.13+100000002.0.LTS"},...}`, the
-  first release old enough; its semver is the file's form (setup-java reads it). The feature version stays the
-  file's own (21 does not move to 25: that is a decision). Only Temurin is known: another `distribution:` fails.
-* **Failing loudly.** A lookup that fails (curl's status), gives text that is not JSON or not a list, or holds
-  no release old enough says so on stderr and exits 1; so does a value that is not a version, a java line of a
-  `.tool-versions` (its form is not known), and a workflow or action file with a literal `node-version:` or
-  `java-version:` (check-pins rejects them too). `# unpinned: <reason>` leaves a file alone.
-* **Why curl.** bats has no HTTP client (the avenue exhausted, as for `tools/android-sdk-pins`); curl is run as
-  a third-party tool, `date -u` gives the day, and `find` the files. Everything else is bats. One lookup is made
-  for each version file (a repository has one or two).
-* **Tests** (`src/version_tests.bats`, `bats test`, run by check.yml's step `e2e-setup tool`): each file kind,
-  a v prefix kept, a version already newest, a too-new release skipped, only too-new releases, a lookup that
-  fails, answers that are text, a truncated object, a list without releases, `# unpinned`, a value that is
-  not a version, a workflow with a literal, one with an expression or a `-file` input, another distribution,
-  a java line. The stand-ins are `file://` URLs and `VERSION_PINS_TODAY`.
+* **The pins are inputs, not literals of the tool.** `asan-url` (empty installs nothing) and `asan-sha256`
+  (required with it). Quire's current values are the documented example, in the input's description:
+  position 1625077 (Chromium 149.0.7827.0, the branch of the headless shell the suite runs),
+  `https://storage.googleapis.com/chromium-browser-asan/linux-release/asan-linux-release-1625077.zip`,
+  SHA-256 `1e4744f206e8a2eca53b3184ff673e1dbed7cdcad146a0f2efc42bdde65749bc`. **How they move:** when the
+  app moves to another Chromium branch (the headless shell its Playwright runs), the app picks the position
+  of that branch in `chromium-browser-asan/linux-release`, downloads it, checks the server's md5 of the file
+  against the download, takes the SHA-256 and changes both inputs in the pull request that moves Playwright;
+  the relock does not move them (they name a file, not a package), and nothing here floats.
+* **The tool** (`asan`, no argument; ASAN_URL, ASAN_SHA256 and ASAN_DIR from the step): `curl -fsSL` with a
+  30 s connect and a 600 s total limit, as `retry` runs a command (a connection that dropped or a body cut
+  short, curl's 7, 18, 28, 35, 52, 55 and 56, is tried again up to E2E_ATTEMPTS times; any other failure
+  ends it); `sha256sum` of the zip, whose line must be `ASAN_SHA256  ASAN_DIR.zip` (`grep -Fxq`), else the
+  file is refused, said with the hash it has, and nothing is unpacked or installed (not retried: another
+  try of the same file gives the same hash); `unzip` of only the files the browser needs
+  (`chrome`, `*.pak`, `icudtl.dat`, `*.bin`, `*.so`, `libvulkan.so.1`, `locales/*`, `chrome_crashpad_handler`,
+  `vk_swiftshader_icd.json`), the zip removed, and `sudo apt-get install libpci3` (the library the build
+  links that the runner image lacks), bounded by apt's own timeouts and retried as above. It prints
+  `browser=<ASAN_DIR>/chrome`, which the step appends to `GITHUB_OUTPUT`. Curl, sha256sum, unzip, rm and
+  apt-get are third-party tools used as they are, run by the tool as `npm` and `grep` are; bats's file
+  package of the tool's lock has no unlink, so `rm -f` is the one call for it.
+* **Not here: freeing the runner's disk.** Quire's step removed .NET, the Android SDK, GHC and CodeQL before
+  the download and failed unless 2 GB were left (quire#1049): which toolchains an app never uses is the
+  app's judgement, and the removal is a runner-image fact, so it stays quire's step (before the call) and
+  moves only when a second app needs it.
+* **Tested** by `tests/e2e-setup/check.sh`, against `registry-stub.js` serving a zip (its `__reset/N` drops
+  the first N connections, its `__truncate/N` sends the whole length in the header and half the body):
+  an install (the files, no unwanted file, the zip gone, libpci3 asked of a stand-in sudo, the output line),
+  two dropped connections and two cut-short bodies retried, a body cut short for ever failing after 3
+  tries with nothing unpacked, a file with another SHA-256 refused with its hash shown and nothing
+  unpacked or installed, and a missing variable. The step of the action itself runs only in a workflow.
 
 ## The old `node-version` input is gone (pwa#254, pwa#261, keyword: input-overlap)
 
@@ -131,8 +140,8 @@ mirror whose index files came at 10.1 MB/s a minute earlier; `Set up Node.js and
 Playwright` took 22 to 37 s in six groups and 631 s and 306 s in two. About 15 MB
 a job, so the packages are cached, not the index.
 
-Three steps, in this order: `stall-tools.sh key` (`apt-get update`, bounded as
-before, then `apt-get -s install` of the three groups, whose `Inst` lines name
+Three steps, in this order: `stall-tools.sh key` (no `apt-get update`:
+`apt-get -s install` of the three groups, from the image's own index, whose `Inst` lines name
 every package apt would fetch, dependencies the image lacks included; the key is
 `stall-tools-<os>-<arch>-libc6-<installed libc6>-<count>-<16 hex of the SHA-256 of
 the sorted name, version and architecture list>`, so it names the versions and the
@@ -144,8 +153,7 @@ the index and asks the mirror for nothing; for one it lacks or finds damaged it
 asks as before, bounded as before), writes the cache directory from the archives
 only when every group was fetched (a partial cache would stay under its key for
 ever), and then runs the three `apt-get install` calls as before from the
-archives. A key whose update failed is `stall-tools-unresolved-<run>-...`, which
-no other run looks for. Nothing is trusted from the key: a cached `.deb` that is
+archives. Nothing is trusted from the key: a cached `.deb` that is
 not on today's resolved list is not copied, and apt checks the rest against the
 index.
 
@@ -168,7 +176,7 @@ Research (2026-10-27), what the comparable setups do and what a hit costs:
   (size, SHA-256) before it uses it, which is what keeps an old cache from being
   installed. It is what this script uses, with `actions/cache` for the directory.
 
-A hit costs: the key step's `apt-get update` (index files, fast on the mirror above),
+A hit costs: no mirror in the key step,
 the restore of about 15 MB from GitHub's cache (same network as the runner, no
 throttled mirror), 5 `sudo cp` and the install from the archives. Not done: dpkg by
 hand (apt orders the unpack and runs the triggers), and the cache of the index
