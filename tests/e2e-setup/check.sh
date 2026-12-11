@@ -263,24 +263,24 @@ for v in ${FAKE_INDEX:-${FAKE_LIBC:-2.39-0ubuntu8}}; do
 done
 FAKE
 chmod +x "$TMP/f/bin/sudo" "$TMP/f/bin/dpkg-query" "$TMP/f/bin/apt-get" "$TMP/f/bin/apt-cache"
-stall() { # <stalled calls> <debs dir> [libc6] -> stall-tools.sh install, an empty archives directory and state
+stall() { # <stalled calls> <debs dir> [libc6] -> the tool's stall-tools install, an empty archives directory and state
   rm -rf "$TMP/count" "$TMP/count.updated" "$TMP/count.args" "$TMP/count.fetched" "$TMP/count.installed" "$TMP/f/arch" "$TMP/f/state"
   mkdir -p "$TMP/f/arch"
   PATH="$TMP/f/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_STALL=$1 FAKE_LIBC=${3:-2.39-0ubuntu8} E2E_APT_HANG_S=1 E2E_PAUSE_S=0 \
-    E2E_APT_ARCHIVES="$TMP/f/arch" E2E_STALL_STATE="$TMP/f/state" STALL_DEBS_DIR=$2 "$ACT/stall-tools.sh" install > "$TMP/out" 2>&1
+    E2E_APT_ARCHIVES="$TMP/f/arch" E2E_STALL_STATE="$TMP/f/state" STALL_DEBS_DIR=$2 "$TOOL" stall-tools install > "$TMP/out" 2>&1
 }
 # The key names the runner (RUNNER_OS, RUNNER_ARCH: a GitHub runner sets them, "Linux" and "X64";
-# the script falls back to linux and x64 when they are unset), so the test sets them itself and
+# the tool falls back to linux and x64 when they are unset), so the test sets them itself and
 # does not read the environment it runs in: stall_key takes them as arguments, "-" for unset.
-stall_key() { # <libc6> [runner os] [runner arch] -> the key of stall-tools.sh key, in $TMP/f/key
+stall_key() { # <libc6> [runner os] [runner arch] -> the key of stall-tools key, in $TMP/f/key
   rm -rf "$TMP/count" "$TMP/count.args" "$TMP/f/state"; : > "$TMP/f/key"
   case ${2:-Linux} in -) runner_os='-u RUNNER_OS' ;; *) runner_os="RUNNER_OS=${2:-Linux}" ;; esac
   case ${3:-X64} in -) runner_arch='-u RUNNER_ARCH' ;; *) runner_arch="RUNNER_ARCH=${3:-X64}" ;; esac
   # shellcheck disable=SC2086
   env $runner_os $runner_arch PATH="$TMP/f/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_LIBC=$1 E2E_PAUSE_S=0 E2E_STALL_STATE="$TMP/f/state" \
-    GITHUB_OUTPUT="$TMP/f/key" "$ACT/stall-tools.sh" key > "$TMP/out" 2>&1
+    "$TOOL" stall-tools key > "$TMP/f/key" 2> "$TMP/out"
 }
-stall 1 "$TMP/f/debs1" || fail "stall-tools.sh failed after a stalled download" "$TMP/out"
+stall 1 "$TMP/f/debs1" || fail "stall-tools failed after a stalled download" "$TMP/out"
 grep -q 'gdb, elfutils: apt-get did not return in 1s and was stopped (try 1 of 3)' "$TMP/out" || fail "the stalled download was not stopped" "$TMP/out"
 grep -q 'installed=yes' "$TMP/out" || fail "the next attempt did not install" "$TMP/out"
 [ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q --download-only gdb elfutils$' "$TMP/count.args")" = 2 ] || fail "the download did not run twice, bounded" "$TMP/count.args"
@@ -293,7 +293,7 @@ grep -q 'install -y -q --no-upgrade libc6-dbg=2.39-0ubuntu8$' "$TMP/count.args" 
 ! grep -q '::error::' "$TMP/out" || fail "an installer that succeeds said an error" "$TMP/out"
 # every call stalls: three tries of each of the 3 downloads (9 calls) and no update (pwa#360), then the step
 # fails (pwa#291), naming each of the 4 tools
-if stall 1000 "$TMP/f/debs2"; then fail "stall-tools.sh passed when every call stalled" "$TMP/out"; fi
+if stall 1000 "$TMP/f/debs2"; then fail "stall-tools passed when every call stalled" "$TMP/out"; fi
 grep -q 'installed=no' "$TMP/out" || fail "installed=no not said" "$TMP/out"
 for tool in gdb elfutils libc6-dbg rr; do
   grep -q "^::error::$tool could not be installed: apt-get failed with status 124$" "$TMP/out" || fail "the missing $tool not said, with the status" "$TMP/out"
@@ -302,7 +302,7 @@ done
 [ "$(wc -l < "$TMP/count.args")" = 9 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 9" "$TMP/count.args"
 # stalled download, no update: the first group's 3 tries stall and the step fails naming it with 124; the
 # index is not updated, and the other groups are downloaded and installed (the 3 stalls, 2 downloads, 2 installs)
-if stall 3 "$TMP/f/debs-stalled"; then fail "stall-tools.sh passed when the gdb download stalled every try" "$TMP/out"; fi
+if stall 3 "$TMP/f/debs-stalled"; then fail "stall-tools passed when the gdb download stalled every try" "$TMP/out"; fi
 grep -q '^::error::gdb could not be installed: apt-get failed with status 124$' "$TMP/out" || fail "the stalled gdb not said, with the status" "$TMP/out"
 ! grep -q ' update -q$' "$TMP/count.args" || fail "a stalled download updated the index" "$TMP/count.args"
 [ "$(wc -l < "$TMP/count.args")" = 7 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 7" "$TMP/count.args"
@@ -313,7 +313,7 @@ grep -q '^rr_5.7.0-1_amd64.deb$' "$TMP/count.installed" || fail "rr was not inst
 for mode in FAKE_FAIL FAKE_FAIL_INSTALL; do
   for tool in gdb elfutils libc6-dbg rr; do
     case $tool in gdb|elfutils) named="gdb elfutils" ;; *) named=$tool ;; esac
-    if (export "$mode=$tool"; stall 0 "$TMP/f/debs-$mode-$tool"); then fail "stall-tools.sh passed with $tool failing ($mode)" "$TMP/out"; fi
+    if (export "$mode=$tool"; stall 0 "$TMP/f/debs-$mode-$tool"); then fail "stall-tools passed with $tool failing ($mode)" "$TMP/out"; fi
     for n in $named; do
       grep -q "^::error::$n could not be installed: apt-get failed with status 100$" "$TMP/out" || fail "$n not named when $tool fails ($mode)" "$TMP/out"
     done
@@ -328,18 +328,18 @@ done
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "the index was not updated once" "$TMP/count.args"
 ! grep -q '^::error::' "$TMP/out" || fail "a miss the update fixed said an error" "$TMP/out"
 grep -q '^libc6-dbg_2.39-0ubuntu8_amd64.deb$' "$TMP/count.installed" || fail "libc6-dbg was not installed after the update" "$TMP/count.installed"
-if (export FAKE_MISSING=1 FAKE_INDEX="2.39-0ubuntu9 2.39-0ubuntu10"; stall 0 "$TMP/f/debs-missing"); then fail "stall-tools.sh passed with the version not in the index" "$TMP/out"; fi
+if (export FAKE_MISSING=1 FAKE_INDEX="2.39-0ubuntu9 2.39-0ubuntu10"; stall 0 "$TMP/f/debs-missing"); then fail "stall-tools passed with the version not in the index" "$TMP/out"; fi
 grep -q "^::error::libc6-dbg=2.39-0ubuntu8 was asked for and is not in the index after an update (it has: 2.39-0ubuntu9 2.39-0ubuntu10)$" "$TMP/out" || fail "the miss was not named after the update" "$TMP/out"
 grep -q '^::error::libc6-dbg could not be installed: apt-get failed with status 100$' "$TMP/out" || fail "libc6-dbg not named as failed" "$TMP/out"
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "the index was updated more than once for a miss" "$TMP/count.args"
 grep -q 'installed=yes' "$TMP/out" || fail "gdb not installed when only libc6-dbg is missing" "$TMP/out"
 # the nearest input that is no miss: the version is in the index and the download fails with apt's 100; the one update, no miss said
-if (export FAKE_FAIL=libc6-dbg; stall 0 "$TMP/f/debs-fail-in-index"); then fail "stall-tools.sh passed with libc6-dbg failing" "$TMP/out"; fi
+if (export FAKE_FAIL=libc6-dbg; stall 0 "$TMP/f/debs-fail-in-index"); then fail "stall-tools passed with libc6-dbg failing" "$TMP/out"; fi
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "a failure that is no miss updated the index again" "$TMP/count.args"
 ! grep -q 'is not in the index' "$TMP/out" || fail "a failure that is no miss said a miss" "$TMP/out"
 # two groups end with apt's 100 (libc6-dbg not in the index, rr failing): one update in the run, not one a group;
 # count.args holds gdb's download, the update and gdb's install (3: the fake's 100s exit before they are counted)
-if (export FAKE_MISSING=1 FAKE_FAIL=rr FAKE_INDEX=2.39-0ubuntu9; stall 0 "$TMP/f/debs-two-100"); then fail "stall-tools.sh passed with libc6-dbg and rr failing" "$TMP/out"; fi
+if (export FAKE_MISSING=1 FAKE_FAIL=rr FAKE_INDEX=2.39-0ubuntu9; stall 0 "$TMP/f/debs-two-100"); then fail "stall-tools passed with libc6-dbg and rr failing" "$TMP/out"; fi
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "two groups failing with 100 updated the index more than once" "$TMP/count.args"
 [ "$(wc -l < "$TMP/count.args")" = 3 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 3" "$TMP/count.args"
 grep -q '^::error::rr could not be installed: apt-get failed with status 100$' "$TMP/out" || fail "rr not named as failed" "$TMP/out"
@@ -384,7 +384,7 @@ stall_key 2.39-0ubuntu8 || fail "the key again" "$TMP/out"
 # the key asks no mirror (pwa#360): with every apt-get that goes to it stalled, it still names the packages at once
 rm -rf "$TMP/count" "$TMP/count.args" "$TMP/f/state"; : > "$TMP/f/key"
 PATH="$TMP/f/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_STALL=1000 FAKE_LIBC=2.39-0ubuntu8 RUNNER_OS=Linux RUNNER_ARCH=X64 E2E_APT_HANG_S=1 E2E_PAUSE_S=0 E2E_STALL_STATE="$TMP/f/state" \
-  GITHUB_OUTPUT="$TMP/f/key" "$ACT/stall-tools.sh" key > "$TMP/out" 2>&1 || fail "a key with a mirror that stalls failed the job" "$TMP/out"
+  "$TOOL" stall-tools key > "$TMP/f/key" 2> "$TMP/out" || fail "a key with a mirror that stalls failed the job" "$TMP/out"
 [ "$(cat "$TMP/f/key")" = "$KEY8" ] || fail "the key of a mirror that stalls is not the key of one that answers" "$TMP/f/key"
 [ ! -e "$TMP/count.args" ] || fail "the key step called apt-get against the mirror" "$TMP/count.args"
 
@@ -399,9 +399,9 @@ dpkg-deb -b "$TMP/j/root" "$TMP/j/bad.deb" > /dev/null
 GOOD_SHA=$(sha256sum "$TMP/j/good.deb" | cut -d' ' -f1)
 FILES_SUMS="$(printf 'font one' | sha256sum | cut -d' ' -f1)  ipag.ttf
 $(printf 'font two' | sha256sum | cut -d' ' -f1)  ipagp.ttf"
-font() { # <urls> <fonts dir> -> japanese-font.sh install with the test's pins, HOME in $TMP/j/home
+font() { # <urls> <fonts dir> -> the tool's japanese-font install with the test's pins, HOME in $TMP/j/home
   E2E_FONT_URLS=$1 E2E_FONT_DEB_SHA256=$GOOD_SHA E2E_FONT_FILES_SHA256=$FILES_SUMS \
-    HOME="$TMP/j/home" FONT_DIR=$2 "$ACT/japanese-font.sh" install > "$TMP/out" 2>&1
+    HOME="$TMP/j/home" FONT_DIR=$2 "$TOOL" japanese-font install > "$TMP/out" 2>&1
 }
 # fontconfig stand-ins: the test fonts are not fonts, so fc-list names the files of the
 # user's fonts directory as a real fontconfig names a real font, and a machine that
@@ -426,7 +426,7 @@ font "file://$TMP/j/bad.deb" "$TMP/j/cache3" && fail "a deb with another hash pa
 grep -q 'could not be fetched from any URL' "$TMP/out" || fail "the message of a wrong hash" "$TMP/out"
 [ ! -e "$TMP/j/cache3" ] || fail "a wrong deb left a cache directory"
 font "file://$TMP/j/missing.deb" "$TMP/j/cache4" && fail "no URL working passed" "$TMP/out"
-GITHUB_OUTPUT="$TMP/j/key" "$ACT/japanese-font.sh" key
+"$TOOL" japanese-font key > "$TMP/j/key"
 grep -q '^key=japanese-font-ipafont-gothic-00303-21ubuntu1-71e63f0f88cc$' "$TMP/j/key" || fail "the key" "$TMP/j/key"
 
 # fontconfig listing none of our files fails the step, though another IPAGothic is installed
