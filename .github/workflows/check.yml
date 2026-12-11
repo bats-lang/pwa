@@ -59,7 +59,8 @@ jobs:
           (cd tools/android-sdk-pins && bats build --repository $HOME/repository)
           # the smoke test's retry (bats-lang/pwa#214): the tool's decision and android.yml's wiring,
           # and the build's retry (`build-again`, bats-lang/pwa#276; area: android-gradle-retry) with its
-          # wiring, against stand-in programs (tools/android-sdk-pins/src/smoke_tests.bats)
+          # wiring, against stand-in programs (tools/android-sdk-pins/src/smoke_tests.bats), and
+          # `fingerprints` on keystores made with keytool (bats-lang/pwa#384; src/fingerprint_tests.bats)
           (cd tools/android-sdk-pins && bats test --repository $HOME/repository)
           tests/android-sdk-pins/check.sh tools/android-sdk-pins/dist/debug/android-sdk-pins
           tests/android-sdk-pins/repin.sh tools/android-sdk-pins/dist/debug/android-sdk-pins
@@ -217,11 +218,6 @@ jobs:
       # itself needs Google and runs in an app's release job
       - name: Play release script
         run: tests/play-release/run.sh
-
-      # scripts/key-fingerprints.sh (bats-lang/pwa#96) on keystores made
-      # with keytool; android.yml's steps that call it run in an app's job
-      - name: Key fingerprints script
-        run: tests/key-fingerprints/run.sh
 
       # gen-pwa test (bats-lang/pwa#82) with a stand-in Playwright: the
       # port handed over and freed, two runs taking turns, nothing left

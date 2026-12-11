@@ -45,7 +45,7 @@
 # With pwa-ref set (the commit this workflow was called at: a reusable
 # workflow cannot read it, so the caller says it, as for play-release.yml)
 # and a signing key, the key's SHA-1 and SHA-256 fingerprints are printed
-# in the job log and summary (scripts/key-fingerprints.sh; keytool, no
+# in the job log and summary (android-sdk-pins fingerprints; keytool, no
 # password or key material). With play-signing-sha1 too (Play Console,
 # Protected with Play, Play app signing certificate) the job fails when
 # that is the upload key's SHA-1 or not a SHA-1 fingerprint: Play re-signs
@@ -105,7 +105,7 @@ on:
         type: string
         default: ''
       pwa-ref:
-        description: The commit of bats-lang/pwa this workflow was called at; with it, the signing key's fingerprints are printed (its script is taken from it)
+        description: The commit of bats-lang/pwa this workflow was called at; with it, the signing key's fingerprints are printed
         required: false
         type: string
         default: ''
@@ -212,32 +212,17 @@ jobs:
             echo "No KEYSTORE_BASE64 secret: the build is unsigned"
           fi
 
-      # The fingerprints of the signing key, from the script of the commit
-      # the caller names (the caller's own repository is not checked out
-      # here), and Play's app signing SHA-1 refused when it is the key's
-      # a commit, not a branch or tag, and nothing else for the checkout
-      - name: Check pwa-ref
-        if: env.ANDROID_KEYSTORE != '' && inputs.pwa-ref != ''
-        env:
-          PWA_REF: ${{ inputs.pwa-ref }}
-        run: |
-          # (a case, not grep -x, which judges one line of a value at a time)
-          case $PWA_REF in
-            *[!0-9a-f]*) ;;
-            ????????????????????????????????????????) exit 0 ;;
-          esac
-          echo "::error::pwa-ref is not a 40-digit lower case commit"
-          exit 1
-
-      - name: Get the fingerprint script
-        if: env.ANDROID_KEYSTORE != '' && inputs.pwa-ref != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The fingerprints of the signing key, printed by the tool of this workflow's
+      # commit (`android-sdk-pins fingerprints`, bats-lang/pwa#384; area keyword
+      # key-fingerprints), and Play's app signing SHA-1 refused when it is the key's
+      - name: Get the android-sdk-pins tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          repository: bats-lang/pwa
-          ref: ${{ inputs.pwa-ref }}
-          path: pwa
-          sparse-checkout: scripts
-          persist-credentials: false
+          name: android-sdk-pins
+          path: sdk-pins-bin
+
+      - name: Make the android-sdk-pins tool runnable
+        run: chmod +x sdk-pins-bin/android-sdk-pins
 
       - name: Signing key fingerprints
         if: env.ANDROID_KEYSTORE != '' && inputs.pwa-ref != ''
@@ -245,12 +230,12 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           PLAY_SIGNING_SHA1: ${{ inputs.play-signing-sha1 }}
-        run: sh pwa/scripts/key-fingerprints.sh "$ANDROID_KEYSTORE"
+        run: sdk-pins-bin/android-sdk-pins fingerprints "$ANDROID_KEYSTORE"
 
       - name: A Play signing SHA-1 needs pwa-ref
         if: inputs.play-signing-sha1 != '' && inputs.pwa-ref == ''
         run: |
-          echo "::error::play-signing-sha1 is checked by a script taken from pwa-ref, which is not set"
+          echo "::error::play-signing-sha1 is checked only when pwa-ref is set, which it is not"
           exit 1
 
       - name: A Play signing SHA-1 needs a signing key
@@ -306,15 +291,6 @@ jobs:
           cat >> "$HOME/.gradle/gradle.properties" <<'PROPERTIES'
           org.gradle.logging.stacktrace=all
           PROPERTIES
-
-      - name: Get the build's retry tool
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: android-sdk-pins
-          path: sdk-pins-bin
-
-      - name: Make the build's retry tool runnable
-        run: chmod +x sdk-pins-bin/android-sdk-pins
 
       # Runs the build at most 3 times in all, when it failed resolving a
       # Gradle dependency (bats-lang/pwa#276; area: android-gradle-retry)
