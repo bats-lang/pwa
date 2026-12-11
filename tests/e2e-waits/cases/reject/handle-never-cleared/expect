@@ -1,0 +1,1 @@
+e2e/a.spec.js:4: a setTimeout sleep holds the test for a time; wait for an event (await new Promise(r => { limit = setTimeout(r, 5000); });)
