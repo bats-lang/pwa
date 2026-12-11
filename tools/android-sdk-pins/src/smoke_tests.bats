@@ -19,7 +19,8 @@
    text. Each of the two bounding lines occurs exactly once, the first before the second.
    On the two lines that name the emulator action everything up to and including the at
    sign is compared byte for byte, and the two texts after the at sign (the pin and its
-   comment) must be equal on the two lines; the form of a pin is the claim of bats
+   comment) must be equal on the two lines (the line that names setup-node in golden texts 3 and 5
+   is masked so too, alone; pwa#375); the form of a pin is the claim of bats
    check-pins and is not restated here. The claim is exactly this: each line of the block
    is read, so deleting it, changing it, inserting a line after it and swapping it with a
    differing neighbour are each refused; the block is not cut when a bounding line is
@@ -224,12 +225,21 @@ fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}
     else false
   end
 
+(* the lines of the golden text from a that end in @PIN: the masked lines its block must have (pwa#375) *)
+fun _pins {l:agz}{count:nat | count <= 131072}{a:nat | a <= count}{fuel:nat | fuel <= 131072} .<fuel>.
+  (view: !$A.borrow(byte, l, 131072), count: int count, a: int a, fuel: int fuel, n: int): int =
+  if a >= count then n
+  else if fuel <= 0 then n
+  else let
+    val b = _eol(view, count, a)
+  in _pins(view, count, b, fuel - 1, (if b - a >= 5 && matches_at(view, count, b - 5, "@PIN\n") then n + 1 else n)) end
+
 (* whether android.yml (the bytes yv) holds the block that the golden text (gv) is *)
 fn _wired {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}
   (yv: !$A.borrow(byte, yl, 131072), yc: int yc, gv: !$A.borrow(byte, gl, 131072), gc: int gc, which: int): bool = let
   val @(s, e) = _cut(yv, yc, which)
 in
-  if s < 0 then false else _walk(yv, yc, e, gv, gc, s, 0, 131072, 0, 0, 0, (if which = 0 then 2 else 0))
+  if s < 0 then false else _walk(yv, yc, e, gv, gc, s, 0, 131072, 0, 0, 0, _pins(gv, gc, 0, 131072, 0))
 end
 
 (* The two files, read: the real android.yml and the golden text of the block (which: 0 the
@@ -330,7 +340,9 @@ fn _edit {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{b:int | a <=
   if kind = 0 then _copy(view, out, b, count, _copy(view, out, 0, a, 0))
   else if kind = 1 then let
     val sign = (if b - a > 22 then _at_sign(view, count, a, b) else ~1): [r:int | ~1 <= r; r <= count] int r
-    val uses = (sign >= 0 && matches_at(view, count, _indent_end(view, count, a), "uses: reactivecircus/android-emulator-runner@")): bool
+    (* a uses line: the byte before the at sign, the last one compared when its golden line is masked (pwa#375) *)
+    val i = _indent_end(view, count, a)
+    val uses = (sign >= 0 && (matches_at(view, count, i, "uses: ") || matches_at(view, count, i, "- uses: "))): bool
   in
     if uses then let
       val p = sign - 1
