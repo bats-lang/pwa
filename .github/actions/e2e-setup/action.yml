@@ -182,8 +182,9 @@ runs:
       id: stall-tools
       if: inputs.stall-tools == 'true'
       shell: bash
-      run: ${{ github.action_path }}/stall-tools.sh key
+      run: '"$TOOL" stall-tools key >> "$GITHUB_OUTPUT"'
       env:
+        TOOL: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup
         E2E_STALL_STATE: ${{ runner.temp }}/stall-tools-state
 
     - name: Restore the stall tools' packages
@@ -196,7 +197,7 @@ runs:
     - name: Install gdb, elfutils and libc6-dbg
       if: inputs.stall-tools == 'true'
       shell: bash
-      run: ${{ github.action_path }}/stall-tools.sh install
+      run: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup stall-tools install
       env:
         E2E_STALL_STATE: ${{ runner.temp }}/stall-tools-state
         STALL_DEBS_DIR: ${{ runner.temp }}/stall-tools-debs
@@ -206,7 +207,9 @@ runs:
       id: japanese-font
       if: inputs.japanese-font == 'true'
       shell: bash
-      run: ${{ github.action_path }}/japanese-font.sh key
+      run: '"$TOOL" japanese-font key >> "$GITHUB_OUTPUT"'
+      env:
+        TOOL: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup
 
     - name: Restore the Japanese font
       if: inputs.japanese-font == 'true'
@@ -218,7 +221,7 @@ runs:
     - name: Install the Japanese font
       if: inputs.japanese-font == 'true'
       shell: bash
-      run: ${{ github.action_path }}/japanese-font.sh install
+      run: ${{ github.action_path }}/../../../tools/e2e-setup/dist/release/e2e-setup japanese-font install
       env:
         FONT_DIR: ${{ runner.temp }}/japanese-font
 
