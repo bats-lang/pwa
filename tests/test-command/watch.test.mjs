@@ -21,7 +21,7 @@ if (process.env.FREEZE_PROTO) Object.freeze(BrowserType.prototype);
 exports.chromium = new BrowserType();
 `;
 const PLAYWRIGHT_TEST = `
-exports.test = { info() { if (process.env.NO_INFO) throw new Error('outside a test'); return { testId: 't1', titlePath: ['a.spec.js', 'the test'], project: { name: 'desktop' }, timeout: Number(process.env.TEST_TIMEOUT) }; } };
+exports.test = { info() { if (process.env.NO_INFO) throw new Error('outside a test'); return { testId: 't1', titlePath: ['a.spec.js', 'the test'], project: { name: 'desktop' }, timeout: Number(process.env.TEST_TIMEOUT), tags: (process.env.TAGS || '').split(',').filter(Boolean) }; } };
 `;
 // the driver launches, waits for an evidence file (or ends after WAIT_MS), and says what launch returned
 const DRIVER = `
@@ -31,8 +31,13 @@ const fs = require('fs');
 const mode = process.env.MODE;
 const counts = { sessions: 0, enable: 0 };
 const scene = { paused: false, resumes: 0 };
+// pwa#377: each Debugger method the watch sent, with the ms since the driver started
+const begun = Date.now(); const debuggerSent = [];
 const session = Object.assign(new EventEmitter(), {
   send: async (method) => {
+    if (method.startsWith('Debugger.')) debuggerSent.push({ method, ms: Date.now() - begun });
+    // a page busy in one long task does not answer Debugger.enable (measured on bats-lang/pwa#377)
+    if (method === 'Debugger.enable' && mode === 'enable-unanswered') return new Promise(() => {});
     if (method === 'Debugger.enable') counts.enable += 1;
     if (method === 'Debugger.pause' && mode === 'frames') setImmediate(() => session.emit('Debugger.paused', { reason: 'other', callFrames: [{ functionName: 'loop', url: 'http://x/a.js', location: { scriptId: '1', lineNumber: 3, columnNumber: 4 } }] }));
     // a page that runs no script while the pause is waited for (3 s) and the profile is taken (2 s), and
@@ -96,6 +101,7 @@ globalThis.__browser = browser;
   }
   await new Promise((r) => setTimeout(r, 300));
   if (mode === 'late-script') console.log('answers ' + page.probe() + ' resumes ' + scene.resumes);
+  console.log('debugger sent ' + JSON.stringify(debuggerSent));
   process.exit(0);
 })();
 `;
@@ -251,5 +257,41 @@ test('a page that runs script only after the pause wait is not left paused', asy
   assert.ok(answered, r.out);
   console.log(`page answers a probe after its script started: ${answered[1] === 'true' ? 'yes' : 'no'} (${answered[2]} resume)`);
   assert.equal(answered[1], 'true');
+  r.done();
+});
+
+// pwa#377: the debugger is on from a page's creation (V8 then runs every wasm function in its
+// debugging tier) except in a test tagged @serial, whose page gets it only for a capture, then off
+const sentOf = (out) => JSON.parse(/^debugger sent (.*)$/m.exec(out)[1]);
+
+test('an untagged test: the debugger is on from the page creation', async () => {
+  const r = await play({ MODE: 'frames' });
+  const sent = sentOf(r.out);
+  assert.equal(sent[0].method, 'Debugger.enable');
+  assert.ok(sent[0].ms < 2000, JSON.stringify(sent));
+  assert.equal(r.read(r.files[0]).debugger, 'on from the page creation');
+  assert.ok(!sent.some((s) => s.method === 'Debugger.disable'), JSON.stringify(sent));
+  r.done();
+});
+
+test('a test tagged @serial: no debugger until the capture, the frames taken, then off', async () => {
+  const r = await play({ MODE: 'frames', TAGS: '@serial' });
+  const sent = sentOf(r.out);
+  console.log('debugger of a test tagged @serial: ' + sent.map((s) => s.method + ' at ' + s.ms + ' ms').join(', '));
+  assert.deepEqual(sent.map((s) => s.method), ['Debugger.enable', 'Debugger.setBreakpointsActive', 'Debugger.pause', 'Debugger.resume', 'Debugger.disable']);
+  // the capture comes when the page has not answered for 5 s
+  assert.ok(sent[0].ms >= 4500, JSON.stringify(sent));
+  const body = r.read(r.files[0]);
+  assert.match(body.debugger, /^off from the page creation \(a test tagged @serial, bats-lang\/pwa#377\), enabled for this capture$/);
+  assert.equal(body.pause.frames[0].function, 'loop');
+  r.done();
+});
+
+test('a test tagged @serial whose page does not answer Debugger.enable: said, the profile taken, the debugger turned off', async () => {
+  const r = await play({ MODE: 'enable-unanswered', TAGS: '@serial' });
+  const body = r.read(r.files[0]);
+  assert.equal(body.pause, 'not available: the debugger was off (a test tagged @serial) and Debugger.enable was not answered within 2000 ms');
+  assert.equal(body.profile.top[0].where, 'busy u:1:1');
+  assert.deepEqual(sentOf(r.out).map((s) => s.method), ['Debugger.enable', 'Debugger.disable']);
   r.done();
 });
