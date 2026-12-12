@@ -11,7 +11,7 @@
           path: ${{ runner.tool_cache }}/node/${{ steps.node.outputs.version }}
           key: node-tool-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.version }}
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@PIN
         with:
           node-version-file: app/${{ inputs.project-dir }}/.nvmrc
 
