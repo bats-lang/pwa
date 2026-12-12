@@ -33,11 +33,17 @@ const counts = { sessions: 0, enable: 0 };
 const scene = { paused: false, resumes: 0 };
 // pwa#377: each Debugger method the watch sent, with the ms since the driver started
 const begun = Date.now(); const debuggerSent = [];
+// pwa#400 (MODE held): the answer of Debugger.enable waits on a gate the test opens through stdin, and order
+// is what happened, in order: the enable sent, its answer, the page's navigation
+const order = []; let release; const gate = new Promise((resolve) => { release = resolve; });
+if (mode === 'held') process.stdin.once('data', () => release());
+const answered = gate.then(() => { order.push('Debugger.enable answered'); return {}; });
 const session = Object.assign(new EventEmitter(), {
   send: async (method) => {
     if (method.startsWith('Debugger.')) debuggerSent.push({ method, ms: Date.now() - begun });
     // a page busy in one long task does not answer Debugger.enable (measured on bats-lang/pwa#377)
     if (method === 'Debugger.enable' && mode === 'enable-unanswered') return new Promise(() => {});
+    if (method === 'Debugger.enable' && mode === 'held') { counts.enable += 1; order.push('Debugger.enable sent'); console.log('enable sent'); return answered; }
     if (method === 'Debugger.enable') counts.enable += 1;
     if (method === 'Debugger.pause' && mode === 'frames') setImmediate(() => session.emit('Debugger.paused', { reason: 'other', callFrames: [{ functionName: 'loop', url: 'http://x/a.js', location: { scriptId: '1', lineNumber: 3, columnNumber: 4 } }] }));
     // a page that runs no script while the pause is waited for (3 s) and the profile is taken (2 s), and
@@ -49,7 +55,7 @@ const session = Object.assign(new EventEmitter(), {
   },
 });
 const page = Object.assign(new EventEmitter(), {
-  isClosed: () => false, url: () => 'http://x/',
+  isClosed: () => false, url: () => 'http://x/', goto: async () => { order.push('navigation'); },
   evaluate: () => (process.env.ANSWERS ? Promise.resolve(1) : new Promise(() => {})),
   probe: () => !scene.paused,
   context: () => ({ newCDPSession: async () => { counts.sessions += 1; if (mode === 'no-session') throw new Error('no session for you'); return session; } }),
@@ -60,15 +66,17 @@ const browser = Object.assign(new EventEmitter(), {
   contexts: () => (early ? [] : [{ pages: () => [page] }]),
 });
 if (early) browser.newContext = async () => Object.assign(new EventEmitter(), { pages: () => [] });
+// OPEN: the page reaches the test as Playwright's page fixture gives it, by newPage of a new context
+const opened = Object.assign(new EventEmitter(), { pages: () => [], newPage: async () => { opened.emit('page', page); return page; } });
+if (process.env.OPEN === '1') { browser.contexts = () => []; browser.newContext = async () => opened; }
 if (mode === 'one-client') {
   // the routes by which the watch reaches a spinning page (ROUTES: both, page, scans); newContext is
   // defined before launch returns, which is when the preload wraps it (a later assignment would replace the wrapper)
   const routes = process.env.ROUTES;
   const scanned = Object.assign(new EventEmitter(), { pages: () => [page] });
   // the context newContext makes keeps no page in pages(), so only its page event can reach the page
-  const made = Object.assign(new EventEmitter(), { pages: () => [] });
   browser.contexts = () => (routes === 'page' ? [] : [scanned]);
-  if (routes !== 'scans') browser.newContext = async () => made;
+  if (routes !== 'scans') browser.newContext = async () => opened;
 }
 globalThis.__browser = browser;
 (async () => {
@@ -77,13 +85,15 @@ globalThis.__browser = browser;
   if (mode === 'one-client') {
     if (process.env.ROUTES !== 'scans') {
       const made = await launched.newContext();
-      made.emit('page', page);
-      made.emit('page', page);
+      await made.newPage();
+      await made.newPage();
     }
     await new Promise((r) => setTimeout(r, 3000));
     console.log('counts ' + JSON.stringify(counts));
     process.exit(0);
   }
+  if (process.env.OPEN === '1') { await (await launched.newContext()).newPage(); await page.goto('http://x/'); }
+  if (mode === 'held') { await answered; console.log('order ' + JSON.stringify(order)); process.exit(0); }
   if (early) {
     // a page is created and writes at once, before any scan could have seen it
     const context = await launched.newContext();
@@ -106,7 +116,7 @@ globalThis.__browser = browser;
 })();
 `;
 
-function play(env, { withCore = true, withTest = true, requires = 1 } = {}) {
+function play(env, { withCore = true, withTest = true, requires = 1, onOut = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pwa-watch-'));
   mkdirSync(join(root, 'node_modules', 'playwright-core'), { recursive: true });
   mkdirSync(join(root, 'node_modules', '@playwright', 'test'), { recursive: true });
@@ -119,7 +129,7 @@ function play(env, { withCore = true, withTest = true, requires = 1 } = {}) {
       cwd: root, env: { ...process.env, PWA_TEST_EVIDENCE_DIR: evidence, WAIT_MS: '20000', ...env },
     });
     let out = ''; let err = '';
-    child.stdout.on('data', (d) => { out += d; });
+    child.stdout.on('data', (d) => { out += d; onOut(out, child); });
     child.stderr.on('data', (d) => { err += d; });
     child.on('close', (code) => {
       let files = [];
@@ -228,7 +238,8 @@ async function oneClient(routes, how) {
   const r = await play({ MODE: 'one-client', ROUTES: routes, WAIT_MS: '4000' }, { requires: 2 });
   assert.equal(r.code, 0);
   const counts = JSON.parse(/^counts (.*)$/m.exec(r.out)[1]);
-  assert.deepEqual(counts, { sessions: 1, enable: 1 });
+  // pwa#400: a page the scans alone find never went through newPage, so its debugger stays off until a capture
+  assert.deepEqual(counts, { sessions: 1, enable: routes === 'scans' ? 0 : 1 });
   console.log(`one DevTools client: Debugger.enable sent ${counts.enable} time for 1 spinning page${how} (${counts.sessions} session)`);
   r.done();
 }
@@ -265,17 +276,17 @@ test('a page that runs script only after the pause wait is not left paused', asy
 const sentOf = (out) => JSON.parse(/^debugger sent (.*)$/m.exec(out)[1]);
 
 test('an untagged test: the debugger is on from the page creation', async () => {
-  const r = await play({ MODE: 'frames' });
+  const r = await play({ MODE: 'frames', OPEN: '1' });
   const sent = sentOf(r.out);
   assert.equal(sent[0].method, 'Debugger.enable');
   assert.ok(sent[0].ms < 2000, JSON.stringify(sent));
-  assert.equal(r.read(r.files[0]).debugger, 'on from the page creation');
+  assert.equal(r.read(r.files[0]).debugger, 'on before newPage returned the page (bats-lang/pwa#400)');
   assert.ok(!sent.some((s) => s.method === 'Debugger.disable'), JSON.stringify(sent));
   r.done();
 });
 
 test('a test tagged @serial: no debugger until the capture, the frames taken, then off', async () => {
-  const r = await play({ MODE: 'frames', TAGS: '@serial' });
+  const r = await play({ MODE: 'frames', TAGS: '@serial', OPEN: '1' });
   const sent = sentOf(r.out);
   console.log('debugger of a test tagged @serial: ' + sent.map((s) => s.method + ' at ' + s.ms + ' ms').join(', '));
   assert.deepEqual(sent.map((s) => s.method), ['Debugger.enable', 'Debugger.setBreakpointsActive', 'Debugger.pause', 'Debugger.resume', 'Debugger.disable']);
@@ -293,5 +304,23 @@ test('a test tagged @serial whose page does not answer Debugger.enable: said, th
   assert.equal(body.pause, 'not available: the debugger was off (a test tagged @serial) and Debugger.enable was not answered within 2000 ms');
   assert.equal(body.profile.top[0].where, 'busy u:1:1');
   assert.deepEqual(sentOf(r.out).map((s) => s.method), ['Debugger.enable', 'Debugger.disable']);
+  r.done();
+});
+
+test('an untagged page found by the scan alone: the debugger off until the capture, then off again', async () => {
+  const r = await play({ MODE: 'frames' });
+  assert.deepEqual(sentOf(r.out).map((s) => s.method), ['Debugger.enable', 'Debugger.setBreakpointsActive', 'Debugger.pause', 'Debugger.resume', 'Debugger.disable']);
+  assert.match(r.read(r.files[0]).debugger, /^off: a page the test did not get from newPage/);
+  r.done();
+});
+
+// pwa#400 (keyword: debugger point): the held step. The answer of Debugger.enable waits on a gate this test opens
+// only once the enable was sent, so a preload that lets newPage return first navigates before the answer
+test('the debugger is on before the page the test opens navigates (the enable held on a gate)', async () => {
+  let opened = false;
+  const r = await play({ MODE: 'held', OPEN: '1' }, { onOut: (out, child) => { if (!opened && /^enable sent$/m.test(out)) { opened = true; child.stdin.end('release\n'); } } });
+  const order = JSON.parse(/^order (.*)$/m.exec(r.out)[1]);
+  console.log('order of a page opened by newPage: ' + order.join(', '));
+  assert.deepEqual(order, ['Debugger.enable sent', 'Debugger.enable answered', 'navigation']);
   r.done();
 });

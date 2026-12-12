@@ -1231,7 +1231,10 @@ fn _json_entries (timed: bool, kind: run_kind, timings: $B.builder_v): $L.listv(
    It wraps the launch of the project's own playwright-core, so every
    browser a test gets is watched with no import in a spec: each page is
    armed (a DevTools session with the debugger on and every breakpoint
-   off; in a test tagged TIMED_TAG the debugger stays off until a capture,
+   off, keyword: debugger point, bats-lang/pwa#400: turned on only for a page
+   the test opens with newPage, answered before newPage returns it, so before
+   the test can navigate it; any other page, a popup or one the scan finds,
+   gets it only for a capture; in a test tagged TIMED_TAG the debugger stays off until a capture,
    since with it on V8 runs every wasm function in its debugging tier,
    bats-lang/pwa#377), asked to evaluate 1 every 2 s, and captured when it does not
    answer in 5 s or when its test is near its timeout: the V8 pause frames
@@ -1282,10 +1285,14 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    armed.session = session;\n")
   val () = _bput(out, "    session.on('Debugger.scriptParsed', (e) => { if (e.url) armed.scripts.set(e.scriptId, e.url); });\n")
   val () = _bput(out, "    session.on('Debugger.paused', () => { if (!armed.taking) session.send('Debugger.resume').catch(() => {}); });\n")
-  val () = _bput(out, "    if (!armed.timed) { await session.send('Debugger.enable'); await session.send('Debugger.setBreakpointsActive', { active: false }); armed.debugging = true; }\n")
   val () = _bput(out, "  } catch (e) { armed.session = null; armed.error = 'not available: ' + why(e); }\n")
   val () = _bput(out, "  return armed;\n")
   val () = _bput(out, "};\n")
+  (* keyword: debugger point (bats-lang/pwa#400): the one point the debugger goes on, awaited by newPage *)
+  val () = _bput(out, "const debugOn = (entry) => entry.debugged || (entry.debugged = (async () => {\n")
+  val () = _bput(out, "  const armed = await entry.armed; if (!armed.session || armed.timed) return;\n")
+  val () = _bput(out, "  await armed.session.send('Debugger.enable'); await armed.session.send('Debugger.setBreakpointsActive', { active: false }); armed.debugging = true;\n")
+  val () = _bput(out, "})().catch((e) => say('hang evidence not available: the debugger was not turned on: ' + why(e))));\n")
   val () = _bput(out, "const profile = async (s) => {\n")
   val () = _bput(out, "  const first = [await within(s.send('Profiler.enable'), CMD_MS), await within(s.send('Profiler.start'), CMD_MS)];\n")
   val () = _bput(out, "  const bad = first.find((r) => !r.answered || r.error);\n")
@@ -1347,7 +1354,7 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    const armed = (await within(entry.armed, CMD_MS)).value || { session: null, scripts: new Map(), error: 'not available: the page stopped answering before its debugger was enabled' };\n")
   val () = _bput(out, "    let url = ''; try { url = page.url(); } catch (e) { url = 'not available: ' + why(e); }\n")
   val () = _bput(out, "    const found = await stacks(armed);\n")
-  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, debugger: !armed.session ? 'not armed (the pause says why)' : armed.timed ? 'off from the page creation (a test tagged ' + TIMED_TAG + ', bats-lang/pwa#377), enabled for this capture' : 'on from the page creation', ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
+  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, debugger: !armed.session ? 'not armed (the pause says why)' : armed.timed ? 'off from the page creation (a test tagged ' + TIMED_TAG + ', bats-lang/pwa#377), enabled for this capture' : armed.debugging ? 'on before newPage returned the page (bats-lang/pwa#400)' : 'off: a page the test did not get from newPage (a popup, or one the scan found), enabled for this capture', ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const probe = async (page, entry) => {\n")
   val () = _bput(out, "    while (!stopped && !page.isClosed()) {\n")
@@ -1358,10 +1365,11 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    }\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const track = (page) => {\n")
-  val () = _bput(out, "    if (pages.has(page)) return;\n")
+  val () = _bput(out, "    if (pages.has(page)) return pages.get(page);\n")
   val () = _bput(out, "    const entry = { seenAt: Date.now(), history: keepHistory(page), kinds: new Set() };\n")
   val () = _bput(out, "    entry.armed = arm(page, chromium); pages.set(page, entry);\n")
   val () = _bput(out, "    probe(page, entry).catch((e) => say('hang evidence not available: ' + why(e)));\n")
+  val () = _bput(out, "    return entry;\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const scan = () => { for (const context of browser.contexts()) for (const page of context.pages()) track(page); };\n")
   val () = _bput(out, "  if (typeof browser.newContext === 'function') {\n")
@@ -1369,6 +1377,8 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    browser.newContext = async function (...args) {\n")
   val () = _bput(out, "      const context = await make.apply(this, args);\n")
   val () = _bput(out, "      try { context.on('page', track); } catch (e) { say('hang evidence not available: ' + why(e)); }\n")
+  val () = _bput(out, "      const open = context.newPage;\n")
+  val () = _bput(out, "      if (typeof open === 'function') context.newPage = async function (...more) { const page = await open.apply(this, more); await debugOn(track(page)); return page; };\n")
   val () = _bput(out, "      return context;\n")
   val () = _bput(out, "    };\n")
   val () = _bput(out, "  }\n")
