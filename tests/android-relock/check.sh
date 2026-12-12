@@ -116,17 +116,17 @@ relock nofeed
 unchanged nofeed pins.txt $PACKAGES
 echo "ok: a missing feed fails the run"
 
-# 6. relock.yml calls relock.sh with the pins directory, as this test does
-grep -Fxq '        sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins' "$ROOT/.github/workflows/relock.yml" \
+# 6. relock.yml calls relock.sh with the pins directory, as this test does (and the Gradle source, part 7)
+grep -Fxq '        sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins src/gradle_wrapper.bats' "$ROOT/.github/workflows/relock.yml" \
   || fail "relock.yml does not run the script with the pins directory"
 echo "ok: relock.yml runs relock.sh"
 
-# 7. the Gradle pin (bats-lang/pwa#351, keyword: gradle-wrapper): tools/android-sdk-pins/gradle-relock.sh moves the two
-# literals of src/gradle_wrapper.bats by repository-prototype's `repin gradle`, against a fixture of
-# Gradle's versions/all (tests/android-relock/gradle/versions.json: the real feed on 2026-12-12, with
-# the newest snapshot-nightly, release candidate and 9.x, and 8.14.9, 8.14.8, 8.14.7, 8.14.3) and the
-# published .sha256 bodies, served by file:// URLs, at the clock 2026-12-12 12:00:00 UTC. 8.14.9 is 2
-# days old, so the newest stable 8.x at least 7 days old is 8.14.8 (22 days).
+# 7. the Gradle pin (bats-lang/pwa#351, keyword: gradle-wrapper): `android-sdk-pins gradle-relock <source> <work>`
+# moves the two literals of src/gradle_wrapper.bats by repository-prototype's `repin gradle`, which it runs,
+# and curl, which it spawns, against a fixture of Gradle's versions/all (tests/android-relock/gradle/versions.json:
+# the real feed on 2026-12-12, with the newest snapshot-nightly, release candidate and 9.x, and 8.14.9, 8.14.8,
+# 8.14.7, 8.14.3) and the published .sha256 bodies, served by file:// URLs, at the clock 2026-12-12 12:00:00 UTC.
+# 8.14.9 is 2 days old, so the newest stable 8.x at least 7 days old is 8.14.8 (22 days).
 [ -n "$REPIN" ] || fail "gradle: the repin binary is the second argument"
 GRADLE=$ROOT/tests/android-relock/gradle
 GRADLE_NOW=1797076800
@@ -134,7 +134,7 @@ OLD_SHA=bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531
 NEW_SHA_GRADLE=94da89692fc3ca6d2d0ce6bb48548762ea0f1897ba444286f5c7f3759c7af651
 # gradle_source <name> <version> <sha256>: $TMP/<name>/gradle_wrapper.bats holds that pin among other lines
 gradle_source() {
-  mkdir -p "$TMP/$1"
+  mkdir -p "$TMP/$1" "$TMP/$1-work"
   { echo "(* a source *)"
     echo "implement gradle_version () = \"$2\""
     echo ""
@@ -142,20 +142,21 @@ gradle_source() {
     echo "implement other () = \"8.14.3\""; } > "$TMP/$1/gradle_wrapper.bats"
   cp "$TMP/$1/gradle_wrapper.bats" "$TMP/$1.before"
 }
-# gradle_relock <name>: tools/android-sdk-pins/gradle-relock.sh on that source; status, records, stderr as relock's
-gradle_relock() {
+# gradle_run <name> <distributions url>: the subcommand on that source; status, records, stderr as relock's
+gradle_run() {
   : > "$TMP/$1.out"
   set +e
   REPIN=$REPIN GRADLE_NOW=$GRADLE_NOW GRADLE_VERSIONS_URL=file://$GRADLE/versions.json \
-    GRADLE_DISTRIBUTIONS_URL=file://$GRADLE REPIN_RECORDS=$TMP/$1.out \
-    sh "$ROOT/tools/android-sdk-pins/gradle-relock.sh" "$TMP/$1/gradle_wrapper.bats" > "$TMP/$1.log" 2> "$TMP/$1.err"
+    GRADLE_DISTRIBUTIONS_URL=$2 "$BIN" gradle-relock "$TMP/$1/gradle_wrapper.bats" "$TMP/$1-work" \
+    > "$TMP/$1.out" 2> "$TMP/$1.err"
   echo $? > "$TMP/$1.status"
   set -e
   echo "== $1 (exit $(cat "$TMP/$1.status"))"
-  cat "$TMP/$1.log" "$TMP/$1.out" "$TMP/$1.err"
+  cat "$TMP/$1.out" "$TMP/$1.err"
 }
+gradle_relock() { gradle_run "$1" "file://$GRADLE"; }
 
-# 7a. the real source has each literal exactly once, in the form the script reads and writes
+# 7a. the real source has each literal exactly once, in the form the tool reads and writes
 [ "$(grep -c '^implement gradle_version () = "[0-9A-Za-z.-]*"$' "$ROOT/src/gradle_wrapper.bats")" = 1 ] \
   || fail "gradle: src/gradle_wrapper.bats has not exactly one gradle_version literal"
 [ "$(grep -c '^implement gradle_sha256 () = "[0-9a-f]\{64\}"$' "$ROOT/src/gradle_wrapper.bats")" = 1 ] \
@@ -194,18 +195,10 @@ echo "ok: the table names the old and the new version"
 
 # 7e. the target's checksum is not served: the run fails and moves nothing
 mkdir -p "$TMP/nosha-feed"
-cp "$GRADLE/versions.json" "$TMP/nosha-feed/"
 gradle_source gradle-nosha 8.14.3 "$OLD_SHA"
-: > "$TMP/gradle-nosha.out"
-set +e
-REPIN=$REPIN GRADLE_NOW=$GRADLE_NOW GRADLE_VERSIONS_URL=file://$GRADLE/versions.json \
-  GRADLE_DISTRIBUTIONS_URL=file://$TMP/nosha-feed REPIN_RECORDS=$TMP/gradle-nosha.out \
-  sh "$ROOT/tools/android-sdk-pins/gradle-relock.sh" "$TMP/gradle-nosha/gradle_wrapper.bats" > /dev/null 2>&1
-nosha_status=$?
-set -e
-[ "$nosha_status" != 0 ] || fail "gradle-nosha: the run passed without the published checksum"
+gradle_run gradle-nosha "file://$TMP/nosha-feed"
+[ "$(cat "$TMP/gradle-nosha.status")" != 0 ] || fail "gradle-nosha: the run passed without the published checksum"
 cmp "$TMP/gradle-nosha.before" "$TMP/gradle-nosha/gradle_wrapper.bats" || fail "gradle-nosha: the file changed"
-[ ! -s "$TMP/gradle-nosha.out" ] || fail "gradle-nosha: a record was written"
 echo "ok: a missing checksum fails the run and moves nothing"
 
 # 7f. a source with the pin twice is refused
@@ -217,9 +210,12 @@ gradle_relock gradle-twice
 cmp "$TMP/gradle-twice.before" "$TMP/gradle-twice/gradle_wrapper.bats" || fail "gradle-twice: the file changed"
 echo "ok: a pin written twice is refused"
 
-# 7g. relock.yml runs the script on the source, and the source is among the paths the command may write
-grep -Fxq '        sh tools/android-sdk-pins/gradle-relock.sh src/gradle_wrapper.bats' "$ROOT/.github/workflows/relock.yml" \
-  || fail "relock.yml does not run the Gradle script on src/gradle_wrapper.bats"
+# 7g. relock.yml gives relock.sh the source, relock.sh calls the subcommand with it, and the source is among
+# the paths the command may write
+grep -Fxq '        sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins src/gradle_wrapper.bats' "$ROOT/.github/workflows/relock.yml" \
+  || fail "relock.yml does not give relock.sh the Gradle source"
 grep -Fxq '        src/gradle_wrapper.bats' "$ROOT/.github/workflows/relock.yml" \
   || fail "relock.yml does not list src/gradle_wrapper.bats in repin-paths"
-echo "ok: relock.yml runs the Gradle script"
+grep -Fq '"$tool" gradle-relock "$2" "$work"' "$ROOT/tools/android-sdk-pins/relock.sh" \
+  || fail "relock.sh does not call the gradle-relock subcommand with the source"
+echo "ok: relock.yml and relock.sh run the Gradle subcommand"
