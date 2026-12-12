@@ -733,6 +733,29 @@ fn test_edit_added_line_refused (): bool = _class("I", 2, 0)
 fn test_edit_swapped_lines_refused (): bool = _class("S", 3, 0)
 fn test_cut_mask_and_controls (): bool = _cut_mask_controls()
 
+(* the walk over two texts written whole: the block is all of the file *)
+fn _walk_texts {a,b:nat} (file: string a, golden: string b): bool = let
+  val y = $A.alloc<byte>(131072)
+  val yc = _put_text(y, 0, file)
+  val g = $A.alloc<byte>(131072)
+  val gc = _put_text(g, 0, golden)
+  val @(yf, yv) = $A.freeze<byte>(y)
+  val @(gf, gv) = $A.freeze<byte>(g)
+  val ok = _walk(yv, yc, yc, gv, gc, 0, 0, 131072, 0, 0, 0, _pins(gv, gc, 0, 131072, 0))
+  val () = $A.drop<byte>(yf, yv)
+  val () = $A.free<byte>($A.thaw<byte>(yf))
+  val () = $A.drop<byte>(gf, gv)
+  val () = $A.free<byte>($A.thaw<byte>(gf))
+in ok end
+
+(* two masked lines of an action that is not the first masked line's carry one text (pwa#375) *)
+fn test_mask_later_action_one_text (): bool = let
+  val golden = "      uses: first/action@PIN\n      uses: later/action@PIN\n      run: true\n      uses: later/action@PIN\n"
+  val same = _walk_texts("      uses: first/action@1 # v1\n      uses: later/action@2 # v2\n      run: true\n      uses: later/action@2 # v2\n", golden)
+  val differ = _walk_texts("      uses: first/action@1 # v1\n      uses: later/action@2 # v2\n      run: true\n      uses: later/action@3 # v3\n", golden)
+  val () = println! ("later action: one text accepted: ", same, "; two texts refused: ", ~differ)
+in same && ~differ end
+
 (* the same for the build's block (tests/build-wiring.txt): the build step and the lines to the
    next step's name line, which call build-again *)
 fn test_build_edit_deleted_line_refused (): bool = _class("build D", 0, 1)
