@@ -361,6 +361,27 @@ fn _edit {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{b:int | a <=
   in _copy(view, out, b, count, _put_text(out, spaced, "continue-on-error: true\n")) end
   else _copy(view, out, c, count, _copy(view, out, a, b, _copy(view, out, b, c, _copy(view, out, 0, a, 0))))
 
+(* the file from a with the text after the at sign of every uses line replaced, as a relock moves each pin:
+   a commit in the relock spelling whose first digit is the length of the line's text up to the at sign,
+   so two actions get two pins and one action one (pwa#375): the new pos *)
+fun _moved {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{pos:nat | pos <= 131072}{fuel:nat | fuel <= 131072} .<fuel>.
+  (view: !$A.borrow(byte, l, 131072), count: int count, out: !$A.arr(byte, k, 131072), a: int a, pos: int pos, fuel: int fuel)
+  : [r:nat | r <= 131072] int r =
+  if a >= count then pos
+  else if fuel <= 0 then pos
+  else let
+    val b = _eol(view, count, a)
+    val sign = (if b - a > 22 then _at_sign(view, count, a, b) else ~1): [r:int | ~1 <= r; r <= count] int r
+    val i = _indent_end(view, count, a)
+    val uses = (sign >= 0 && (matches_at(view, count, i, "uses: ") || matches_at(view, count, i, "- uses: "))): bool
+  in
+    if uses then let
+      val lead = _copy(view, out, a, sign + 1, pos)
+      val digit = _put_byte(out, lead, 48 + (sign - i) mod 10)
+    in _moved(view, count, out, b, _put_text(out, digit, "bcdefabcdefabcdefabcdefabcdefabcdefabcd # repository main 0123abc\n"), fuel - 1) end
+    else _moved(view, count, out, b, _copy(view, out, a, b, pos), fuel - 1)
+  end
+
 (* one class over the block [s, e) of the file: the edit of every line (kind), each of which must be refused;
    the number of mutants played, or a negative number when one is accepted (~1 minus its line index) *)
 fun _class_loop {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{e:int | e <= yc}{a:nat | a <= yc}{fuel:nat | fuel <= 131072} .<fuel>.
@@ -474,7 +495,10 @@ fn _plain_cut_and_control (which: int): bool = let
         val cut_ok = _cut_cases(yv, yc, gv, gc, s, e, which)
         val control = _wired(yv, yc, gv, gc, which)
         val () = let val verdict = (if control then "accepted" else "refused"): string in println! ("control: the unedited android.yml against the block of golden text ", which, ": ", verdict) end
-      in cut_ok && control end
+        val relocked = $A.alloc<byte>(131072)
+        val moved = ~_refused(relocked, _moved(yv, yc, relocked, 0, 0, 131072), gv, gc, which)
+        val () = let val verdict = (if moved then "accepted" else "refused"): string in println! ("control: every pin moved, as a relock does, against the block of golden text ", which, ": ", verdict) end
+      in cut_ok && control && moved end
     end): bool
   val () = $A.drop<byte>(yf, yv)
   val () = $A.free<byte>($A.thaw<byte>(yf))
