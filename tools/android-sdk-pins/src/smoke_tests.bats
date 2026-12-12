@@ -19,8 +19,8 @@
    text. Each of the two bounding lines occurs exactly once, the first before the second.
    On the two lines that name the emulator action everything up to and including the at
    sign is compared byte for byte, and the two texts after the at sign (the pin and its
-   comment) must be equal on the two lines (the line that names setup-node in golden texts 3 and 5
-   is masked so too, alone; pwa#375); the form of a pin is the claim of bats
+   comment) must be equal on the two lines (every uses line of golden texts 3 to 6 is masked so too,
+   each action's text its own, so a relock that moves a pin changes no golden; pwa#375); the form of a pin is the claim of bats
    check-pins and is not restated here. The claim is exactly this: each line of the block
    is read, so deleting it, changing it, inserting a line after it and swapping it with a
    differing neighbour are each refused; the block is not cut when a bounding line is
@@ -194,12 +194,25 @@ in
   if s < 0 then @(~1, ~1) else if e < 0 then @(~1, ~1) else if s >= e then @(~1, ~1) else @(s, e)
 end
 
-(* the lines of the block against the lines of the golden text, in lockstep: a golden line
+(* the start of the last line of [a, stop) whose first lead bytes are those at stop, else found *)
+fun _earlier {l:agz}{count:nat | count <= 131072}{a:nat | a <= count}{fuel:nat | fuel <= 131072}{f:int | ~1 <= f; f <= count}{st,ld:int} .<fuel>.
+  (view: !$A.borrow(byte, l, 131072), count: int count, a: int a, stop: int st, lead: int ld, fuel: int fuel, found: int f)
+  : [r:int | ~1 <= r; r <= count] int r =
+  if a >= stop then found
+  else if fuel <= 0 then found
+  else let
+    val b = _eol(view, count, a)
+    val next = (if _same_in(view, count, a, stop, lead) then a else found): [r:int | ~1 <= r; r <= count] int r
+  in _earlier(view, count, b, stop, lead, fuel - 1, next) end
+
+(* the lines of the block (from bs) against the lines of the golden text, in lockstep: a golden line
    that ends in @PIN stands for a line that has the same bytes up to and including the at sign
-   and any text after it, the two such texts equal; the other lines are equal byte for byte *)
-fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}{yp:nat | yp <= yc}{gp:nat | gp <= gc}{fuel:nat | fuel <= 131072}{masks:int}{ms,ml:int} .<fuel>.
+   and any text after it, equal to the text of the last earlier line of the block with the same
+   bytes up to the at sign (the same action), if there is one (pwa#375); the other lines are equal
+   byte for byte *)
+fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}{yp:nat | yp <= yc}{gp:nat | gp <= gc}{fuel:nat | fuel <= 131072}{masks:int}{bs:nat | bs <= yc} .<fuel>.
   (yv: !$A.borrow(byte, yl, 131072), yc: int yc, ye: int ye, gv: !$A.borrow(byte, gl, 131072), gc: int gc,
-   yp: int yp, gp: int gp, fuel: int fuel, masks: int masks, m_start: int ms, m_len: int ml, pins: int): bool =
+   yp: int yp, gp: int gp, fuel: int fuel, masks: int masks, bs: int bs, pins: int): bool =
   if yp >= ye then (if gp >= gc then masks = pins else false)
   else if gp >= gc then false
   else if fuel <= 0 then false
@@ -214,14 +227,17 @@ fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}
     in
       if y_end - yp < lead + 1 then false
       else if ~_same(yv, yc, yp, gv, gc, gp, lead) then false
-      else if masks = 0 then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, 1, m, y_end - 1 - m, pins)
-      else if masks = 1 then
-        (if y_end - 1 - m = m_len && m_len >= 0 && _same_in(yv, yc, m_start, m, m_len)
-         then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, 2, m_start, m_len, pins) else false)
-      else false
+      else let
+        val q = _earlier(yv, yc, bs, yp, lead, 131072, ~1)
+      in
+        if q < 0 then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, bs, pins)
+        else if _eol(yv, yc, q) - 1 - (q + lead) = y_end - 1 - m && _same_in(yv, yc, q + lead, m, y_end - 1 - m)
+        then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, bs, pins)
+        else false
+      end
     end
     else if y_end - yp = g_end - gp && _same(yv, yc, yp, gv, gc, gp, y_end - yp)
-    then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks, m_start, m_len, pins)
+    then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks, bs, pins)
     else false
   end
 
@@ -239,7 +255,7 @@ fn _wired {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}
   (yv: !$A.borrow(byte, yl, 131072), yc: int yc, gv: !$A.borrow(byte, gl, 131072), gc: int gc, which: int): bool = let
   val @(s, e) = _cut(yv, yc, which)
 in
-  if s < 0 then false else _walk(yv, yc, e, gv, gc, s, 0, 131072, 0, 0, 0, _pins(gv, gc, 0, 131072, 0))
+  if s < 0 then false else _walk(yv, yc, e, gv, gc, s, 0, 131072, 0, s, _pins(gv, gc, 0, 131072, 0))
 end
 
 (* The two files, read: the real android.yml and the golden text of the block (which: 0 the
@@ -361,6 +377,27 @@ fn _edit {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{b:int | a <=
   in _copy(view, out, b, count, _put_text(out, spaced, "continue-on-error: true\n")) end
   else _copy(view, out, c, count, _copy(view, out, a, b, _copy(view, out, b, c, _copy(view, out, 0, a, 0))))
 
+(* the file from a with the text after the at sign of every uses line replaced, as a relock moves each pin:
+   a commit in the relock spelling whose first digit is the length of the line's text up to the at sign
+   (mod 10), so one action gets one pin, and two actions whose such lengths differ get two (pwa#375): the new pos *)
+fun _moved {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{pos:nat | pos <= 131072}{fuel:nat | fuel <= 131072} .<fuel>.
+  (view: !$A.borrow(byte, l, 131072), count: int count, out: !$A.arr(byte, k, 131072), a: int a, pos: int pos, fuel: int fuel)
+  : [r:nat | r <= 131072] int r =
+  if a >= count then pos
+  else if fuel <= 0 then pos
+  else let
+    val b = _eol(view, count, a)
+    val sign = (if b - a > 22 then _at_sign(view, count, a, b) else ~1): [r:int | ~1 <= r; r <= count] int r
+    val i = _indent_end(view, count, a)
+    val uses = (sign >= 0 && (matches_at(view, count, i, "uses: ") || matches_at(view, count, i, "- uses: "))): bool
+  in
+    if uses then let
+      val lead = _copy(view, out, a, sign + 1, pos)
+      val digit = _put_byte(out, lead, 48 + (sign - i) mod 10)
+    in _moved(view, count, out, b, _put_text(out, digit, "bcdefabcdefabcdefabcdefabcdefabcdefabcd # repository main 0123abc\n"), fuel - 1) end
+    else _moved(view, count, out, b, _copy(view, out, a, b, pos), fuel - 1)
+  end
+
 (* one class over the block [s, e) of the file: the edit of every line (kind), each of which must be refused;
    the number of mutants played, or a negative number when one is accepted (~1 minus its line index) *)
 fun _class_loop {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{e:int | e <= yc}{a:nat | a <= yc}{fuel:nat | fuel <= 131072} .<fuel>.
@@ -474,7 +511,10 @@ fn _plain_cut_and_control (which: int): bool = let
         val cut_ok = _cut_cases(yv, yc, gv, gc, s, e, which)
         val control = _wired(yv, yc, gv, gc, which)
         val () = let val verdict = (if control then "accepted" else "refused"): string in println! ("control: the unedited android.yml against the block of golden text ", which, ": ", verdict) end
-      in cut_ok && control end
+        val relocked = $A.alloc<byte>(131072)
+        val moved = ~_refused(relocked, _moved(yv, yc, relocked, 0, 0, 131072), gv, gc, which)
+        val () = let val verdict = (if moved then "accepted" else "refused"): string in println! ("control: every pin moved, as a relock does, against the block of golden text ", which, ": ", verdict) end
+      in cut_ok && control && moved end
     end): bool
   val () = $A.drop<byte>(yf, yv)
   val () = $A.free<byte>($A.thaw<byte>(yf))
@@ -706,6 +746,29 @@ fn test_edit_changed_line_refused (): bool = _class("C", 1, 0)
 fn test_edit_added_line_refused (): bool = _class("I", 2, 0)
 fn test_edit_swapped_lines_refused (): bool = _class("S", 3, 0)
 fn test_cut_mask_and_controls (): bool = _cut_mask_controls()
+
+(* the walk over two texts written whole: the block is all of the file *)
+fn _walk_texts {a,b:nat} (file: string a, golden: string b): bool = let
+  val y = $A.alloc<byte>(131072)
+  val yc = _put_text(y, 0, file)
+  val g = $A.alloc<byte>(131072)
+  val gc = _put_text(g, 0, golden)
+  val @(yf, yv) = $A.freeze<byte>(y)
+  val @(gf, gv) = $A.freeze<byte>(g)
+  val ok = _walk(yv, yc, yc, gv, gc, 0, 0, 131072, 0, 0, _pins(gv, gc, 0, 131072, 0))
+  val () = $A.drop<byte>(yf, yv)
+  val () = $A.free<byte>($A.thaw<byte>(yf))
+  val () = $A.drop<byte>(gf, gv)
+  val () = $A.free<byte>($A.thaw<byte>(gf))
+in ok end
+
+(* two masked lines of an action that is not the first masked line's carry one text (pwa#375) *)
+fn test_mask_later_action_one_text (): bool = let
+  val golden = "      uses: first/action@PIN\n      uses: later/action@PIN\n      run: true\n      uses: later/action@PIN\n"
+  val same = _walk_texts("      uses: first/action@1 # v1\n      uses: later/action@2 # v2\n      run: true\n      uses: later/action@2 # v2\n", golden)
+  val differ = _walk_texts("      uses: first/action@1 # v1\n      uses: later/action@2 # v2\n      run: true\n      uses: later/action@3 # v3\n", golden)
+  val () = println! ("later action: one text accepted: ", same, "; two texts refused: ", ~differ)
+in same && ~differ end
 
 (* the same for the build's block (tests/build-wiring.txt): the build step and the lines to the
    next step's name line, which call build-again *)
