@@ -194,13 +194,25 @@ in
   if s < 0 then @(~1, ~1) else if e < 0 then @(~1, ~1) else if s >= e then @(~1, ~1) else @(s, e)
 end
 
-(* the lines of the block against the lines of the golden text, in lockstep: a golden line
+(* the start of the last line of [a, stop) whose first lead bytes are those at stop, else found *)
+fun _earlier {l:agz}{count:nat | count <= 131072}{a:nat | a <= count}{fuel:nat | fuel <= 131072}{f:int | ~1 <= f; f <= count}{st,ld:int} .<fuel>.
+  (view: !$A.borrow(byte, l, 131072), count: int count, a: int a, stop: int st, lead: int ld, fuel: int fuel, found: int f)
+  : [r:int | ~1 <= r; r <= count] int r =
+  if a >= stop then found
+  else if fuel <= 0 then found
+  else let
+    val b = _eol(view, count, a)
+    val next = (if _same_in(view, count, a, stop, lead) then a else found): [r:int | ~1 <= r; r <= count] int r
+  in _earlier(view, count, b, stop, lead, fuel - 1, next) end
+
+(* the lines of the block (from bs) against the lines of the golden text, in lockstep: a golden line
    that ends in @PIN stands for a line that has the same bytes up to and including the at sign
-   and any text after it, equal to the first masked line's when it names that line's action (pwa#375);
-   the other lines are equal byte for byte *)
-fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}{yp:nat | yp <= yc}{gp:nat | gp <= gc}{fuel:nat | fuel <= 131072}{masks:int}{ms,ml:int} .<fuel>.
+   and any text after it, equal to the text of the last earlier line of the block with the same
+   bytes up to the at sign (the same action), if there is one (pwa#375); the other lines are equal
+   byte for byte *)
+fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}{yp:nat | yp <= yc}{gp:nat | gp <= gc}{fuel:nat | fuel <= 131072}{masks:int}{bs:nat | bs <= yc} .<fuel>.
   (yv: !$A.borrow(byte, yl, 131072), yc: int yc, ye: int ye, gv: !$A.borrow(byte, gl, 131072), gc: int gc,
-   yp: int yp, gp: int gp, fuel: int fuel, masks: int masks, m_start: int ms, m_len: int ml, pins: int): bool =
+   yp: int yp, gp: int gp, fuel: int fuel, masks: int masks, bs: int bs, pins: int): bool =
   if yp >= ye then (if gp >= gc then masks = pins else false)
   else if gp >= gc then false
   else if fuel <= 0 then false
@@ -215,15 +227,17 @@ fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}
     in
       if y_end - yp < lead + 1 then false
       else if ~_same(yv, yc, yp, gv, gc, gp, lead) then false
-      else if masks = 0 then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, 1, m, y_end - 1 - m, pins)
-      else if ~_same_in(yv, yc, m_start - lead, yp, lead)
-      then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, m_start, m_len, pins)
-      else if y_end - 1 - m = m_len && m_len >= 0 && _same_in(yv, yc, m_start, m, m_len)
-      then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, m_start, m_len, pins)
-      else false
+      else let
+        val q = _earlier(yv, yc, bs, yp, lead, 131072, ~1)
+      in
+        if q < 0 then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, bs, pins)
+        else if _eol(yv, yc, q) - 1 - (q + lead) = y_end - 1 - m && _same_in(yv, yc, q + lead, m, y_end - 1 - m)
+        then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, bs, pins)
+        else false
+      end
     end
     else if y_end - yp = g_end - gp && _same(yv, yc, yp, gv, gc, gp, y_end - yp)
-    then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks, m_start, m_len, pins)
+    then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks, bs, pins)
     else false
   end
 
@@ -241,7 +255,7 @@ fn _wired {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}
   (yv: !$A.borrow(byte, yl, 131072), yc: int yc, gv: !$A.borrow(byte, gl, 131072), gc: int gc, which: int): bool = let
   val @(s, e) = _cut(yv, yc, which)
 in
-  if s < 0 then false else _walk(yv, yc, e, gv, gc, s, 0, 131072, 0, 0, 0, _pins(gv, gc, 0, 131072, 0))
+  if s < 0 then false else _walk(yv, yc, e, gv, gc, s, 0, 131072, 0, s, _pins(gv, gc, 0, 131072, 0))
 end
 
 (* The two files, read: the real android.yml and the golden text of the block (which: 0 the
@@ -364,8 +378,8 @@ fn _edit {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{b:int | a <=
   else _copy(view, out, c, count, _copy(view, out, a, b, _copy(view, out, b, c, _copy(view, out, 0, a, 0))))
 
 (* the file from a with the text after the at sign of every uses line replaced, as a relock moves each pin:
-   a commit in the relock spelling whose first digit is the length of the line's text up to the at sign,
-   so two actions get two pins and one action one (pwa#375): the new pos *)
+   a commit in the relock spelling whose first digit is the length of the line's text up to the at sign
+   (mod 10), so one action gets one pin, and two actions whose such lengths differ get two (pwa#375): the new pos *)
 fun _moved {l,k:agz}{count:nat | count <= 131072}{a:nat | a <= count}{pos:nat | pos <= 131072}{fuel:nat | fuel <= 131072} .<fuel>.
   (view: !$A.borrow(byte, l, 131072), count: int count, out: !$A.arr(byte, k, 131072), a: int a, pos: int pos, fuel: int fuel)
   : [r:nat | r <= 131072] int r =
@@ -741,7 +755,7 @@ fn _walk_texts {a,b:nat} (file: string a, golden: string b): bool = let
   val gc = _put_text(g, 0, golden)
   val @(yf, yv) = $A.freeze<byte>(y)
   val @(gf, gv) = $A.freeze<byte>(g)
-  val ok = _walk(yv, yc, yc, gv, gc, 0, 0, 131072, 0, 0, 0, _pins(gv, gc, 0, 131072, 0))
+  val ok = _walk(yv, yc, yc, gv, gc, 0, 0, 131072, 0, 0, _pins(gv, gc, 0, 131072, 0))
   val () = $A.drop<byte>(yf, yv)
   val () = $A.free<byte>($A.thaw<byte>(yf))
   val () = $A.drop<byte>(gf, gv)
