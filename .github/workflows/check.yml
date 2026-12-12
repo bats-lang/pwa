@@ -78,6 +78,11 @@ jobs:
       - name: e2e-setup tool
         run: (cd tools/e2e-setup && bats build --only debug --only native --repository $HOME/repository)
 
+      # e2e-setup version-pins (bats-lang/pwa#144) against stand-ins of its two lookups and the clock
+      # (tools/e2e-setup/src/version_tests.bats)
+      - name: e2e-setup version-pins
+        run: (cd tools/e2e-setup && bats test --repository $HOME/repository)
+
       - name: Upload library to local repository
         run: bats upload --repository $HOME/repository
 
