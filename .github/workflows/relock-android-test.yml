@@ -10,6 +10,8 @@ on:
       - '.github/workflows/relock.yml'
       - '.github/workflows/relock-android-test.yml'
       - 'tools/android-sdk-pins/**'
+      - 'tools/gradle-pin/**'
+      - 'src/gradle_wrapper.bats'
       - 'tests/android-relock/**'
       - 'tests/android-sdk-pins/repin/**'
   workflow_dispatch:

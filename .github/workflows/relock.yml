@@ -29,5 +29,7 @@ jobs:
         bats-lang/repository-prototype/.github/workflows/text-lint-check.yml tools-ref
       repin-command: |
         sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins
+        sh tools/gradle-pin/relock.sh src/gradle_wrapper.bats
       repin-paths: |
         tools/android-sdk-pins
+        src/gradle_wrapper.bats
