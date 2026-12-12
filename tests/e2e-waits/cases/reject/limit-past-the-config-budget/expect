@@ -1,0 +1,1 @@
+e2e/a.spec.js:3: a wait limit of 90000 ms is past the test's budget of 60000 ms (await expect.poll(() => page.title(), { timeout: 90000 }).toBe('x');)

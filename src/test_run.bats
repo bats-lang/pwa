@@ -48,6 +48,8 @@
 #use process as P
 #use result as R
 
+staload EW = "./e2e_waits.sats"
+
 (* ============================================================
    Builders and arguments
    ============================================================ *)
@@ -1621,8 +1623,20 @@ fn _lock_said (s: !slot): void =
   | NoLockFile() => _say_s("gen-pwa test: a lock file in PWA_TEST_LOCK_DIR could not be opened: refusing to run without the machine's lock\n")
   | LockUnsupported() => _say_s("gen-pwa test: the lock's file system has no locks: refusing to run without the machine's lock\n")
 
+(* A suite that waits by time is refused before any browser starts (bats-lang/pwa#361): the findings of e2e/ are said on
+   standard output, one for each line, and the run says why it stops *)
+fn _waits_by_time (): bool = let
+  val found = $EW.e2e_waits_here()
+in
+  if found > 0 then let
+    val () = _say_s("gen-pwa test: the specs of e2e/ wait by time (above): hold the async step open with the page's own gate and wait for an event (gen-pwa e2e-waits says the same)\n")
+  in true end
+  else false
+end
+
 implement gen_test_run () =
-  if _options_refused () then 2 else let
+  if _options_refused () then 2
+  else if _waits_by_time () then 1 else let
   val held = _lock()
   val () = _lock_said(held)
 in
