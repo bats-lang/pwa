@@ -19,8 +19,8 @@
    text. Each of the two bounding lines occurs exactly once, the first before the second.
    On the two lines that name the emulator action everything up to and including the at
    sign is compared byte for byte, and the two texts after the at sign (the pin and its
-   comment) must be equal on the two lines (the line that names setup-node in golden texts 3 and 5
-   is masked so too, alone; pwa#375); the form of a pin is the claim of bats
+   comment) must be equal on the two lines (every uses line of golden texts 3 to 6 is masked so too,
+   each action's text its own, so a relock that moves a pin changes no golden; pwa#375); the form of a pin is the claim of bats
    check-pins and is not restated here. The claim is exactly this: each line of the block
    is read, so deleting it, changing it, inserting a line after it and swapping it with a
    differing neighbour are each refused; the block is not cut when a bounding line is
@@ -196,7 +196,8 @@ end
 
 (* the lines of the block against the lines of the golden text, in lockstep: a golden line
    that ends in @PIN stands for a line that has the same bytes up to and including the at sign
-   and any text after it, the two such texts equal; the other lines are equal byte for byte *)
+   and any text after it, equal to the first masked line's when it names that line's action (pwa#375);
+   the other lines are equal byte for byte *)
 fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}{yp:nat | yp <= yc}{gp:nat | gp <= gc}{fuel:nat | fuel <= 131072}{masks:int}{ms,ml:int} .<fuel>.
   (yv: !$A.borrow(byte, yl, 131072), yc: int yc, ye: int ye, gv: !$A.borrow(byte, gl, 131072), gc: int gc,
    yp: int yp, gp: int gp, fuel: int fuel, masks: int masks, m_start: int ms, m_len: int ml, pins: int): bool =
@@ -215,9 +216,10 @@ fun _walk {yl,gl:agz}{yc,gc:nat | yc <= 131072; gc <= 131072}{ye:nat | ye <= yc}
       if y_end - yp < lead + 1 then false
       else if ~_same(yv, yc, yp, gv, gc, gp, lead) then false
       else if masks = 0 then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, 1, m, y_end - 1 - m, pins)
-      else if masks = 1 then
-        (if y_end - 1 - m = m_len && m_len >= 0 && _same_in(yv, yc, m_start, m, m_len)
-         then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, 2, m_start, m_len, pins) else false)
+      else if ~_same_in(yv, yc, m_start - lead, yp, lead)
+      then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, m_start, m_len, pins)
+      else if y_end - 1 - m = m_len && m_len >= 0 && _same_in(yv, yc, m_start, m, m_len)
+      then _walk(yv, yc, ye, gv, gc, y_end, g_end, fuel - 1, masks + 1, m_start, m_len, pins)
       else false
     end
     else if y_end - yp = g_end - gp && _same(yv, yc, yp, gv, gc, gp, y_end - yp)
