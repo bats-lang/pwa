@@ -228,6 +228,13 @@ fn test_nested_directory_is_read (): bool = _refuses("nested-directory")
 (* each finding is a line of its own, with its file and line *)
 fn test_two_findings_are_two_lines (): bool = _refuses("two-findings")
 
+(* the one `const lasting =` definition of e2e/ is a span helper (an instrument's own duration), not a wait; a second definition and any other sleeper stay findings (bats-lang/pwa#402, keyword: span helper) *)
+fn test_one_span_helper_is_accepted (): bool = _accepts("span-helper")
+
+fn test_second_span_helper_is_refused (): bool = _refuses("span-helper-twice")
+
+fn test_span_helper_beside_another_sleeper_is_refused (): bool = _refuses("span-helper-and-sleeper")
+
 (* gen-pwa test says the same and stops before a browser starts *)
 fn test_gen_pwa_test_refuses_a_suite_that_waits (): bool = _test_refuses("wait-for-timeout")
 
