@@ -18,6 +18,8 @@
      r, res, resolve, done, ok or fulfill) and whose delay is not 0 (a 0 is a yield to the event loop). A timer with a
      body of its own is a limit, not a sleep; a timer whose handle is kept (`limit = setTimeout(`) is a limit when
      `clearTimeout(limit)` is within 15 lines either side of it, and a sleep when it is never cleared;
+   * (the exception: the first line of ROOT's e2e/ that is `const lasting = ...setTimeout(...)` defines the one span helper, an
+     instrument's own duration or cadence, and is no finding; a second such line is, bats-lang/pwa#402)
    * `setCPUThrottlingRate`, which makes a test slow to widen a race instead of holding its step open;
    * a limit `timeout: N` (N a number written out) with N greater than the test's budget: the wait outlasts the
      test it is in. The budget is the M of the last `test.setTimeout(M)` above the line in the file (an M that is not a
@@ -43,6 +45,7 @@ val g_refused = ref<int>(0)
 val g_kept_from = ref<[i:int] int i>(0)
 val g_kept_to = ref<[i:int] int i>(0)
 val g_budget = ref<int>(~1)
+val g_spans = ref<int>(0)
 (* the budget of a test with no test.setTimeout above it: the config's timeout, or 30000; -1 when none is judged *)
 val g_config_budget = ref<int>(30000)
 
@@ -653,6 +656,22 @@ fn is_sleep {l:agz}{m:pos}{n:nat | n <= m}{e:nat | e <= n}{p:nat | p <= e}
     ~window_clears(a, n, back_lines(a, n, p, 15), forward_lines(a, n, p, 16), !g_kept_from, !g_kept_to)
   else true
 
+(* The line defines the span helper: `const lasting =` before its setTimeout (an instrument's own duration or cadence, which is what a
+   measurement is, not a wait for a step; the rule of quire's own lint, quire#976). The first definition of ROOT's e2e/ is none of the
+   findings; a second one is, as is any other sleep (bats-lang/pwa#402, keyword: span helper). *)
+fn is_span_helper {l:agz}{m:pos}{n:nat | n <= m}{e:nat | e <= n}{p:nat | p <= e}
+  (a: !$A.arr(byte, l, m), n: int n, e: int e, p: int p): bool = let
+  val d = find_text(a, n, e, p, "const lasting =")
+  val t = find_text(a, n, e, p, "setTimeout")
+in
+  if d < 0 then false
+  else if t < d then false
+  else let
+    val first = !g_spans = 0
+    val () = !g_spans := !g_spans + 1
+  in first end
+end
+
 (* ============================================================
    Printing
    ============================================================ *)
@@ -702,10 +721,10 @@ fn say_line {lr:agz}{rn:nat | rn <= 8191}{l:agz}{m:pos}{n:nat | n <= m}{e:nat | 
     val () = say_finding(rel, rn, a, n, e, p, number)
     val () = print! ("waitForTimeout( holds the test for a time; wait for an event")
   in say_snippet(a, n, e, p) end
-  else if is_sleep(a, n, e, p) then let
+  else if is_sleep(a, n, e, p) then (if is_span_helper(a, n, e, p) then () else let
     val () = say_finding(rel, rn, a, n, e, p, number)
     val () = print! ("a setTimeout sleep holds the test for a time; wait for an event")
-  in say_snippet(a, n, e, p) end
+  in say_snippet(a, n, e, p) end)
   else if ~(find_text(a, n, e, p, "setCPUThrottlingRate") < 0) then let
     val () = say_finding(rel, rn, a, n, e, p, number)
     val () = print! ("Emulation.setCPUThrottlingRate widens a race; hold the async step open with the page's own gate")
