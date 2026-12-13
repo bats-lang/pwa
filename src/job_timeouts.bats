@@ -36,7 +36,7 @@ fun begins_with {l:agz}{m:nat}{le:nat | le <= m}{k:nat | k <= le}{n:nat}{j:nat |
 
 (* the number of blanks the line src[ls, le) starts with *)
 fun indent_of {l:agz}{m:nat}{le:nat | le <= m}{i:nat | i <= le} .<le - i>.
-  (src: !$A.arr(byte, l, m), le: int le, i: int i): int =
+  (src: !$A.arr(byte, l, m), le: int le, i: int i): [r:nat | i <= r; r <= le] int r =
   if i >= le then i
   else if byte2int0($A.get<byte>(src, i)) = 32 then indent_of(src, le, i + 1)
   else i
@@ -77,8 +77,8 @@ fun scan_lines {lp:agz}{np:nat}{l:agz}{n:nat}{m:nat | m <= n}{ls,i:nat | ls <= i
    has_limit: bool, hits: int): int =
   if i >= m then hits + close_job(path, np, kept, open_job, hs, he, hline, has_limit)
   else if byte2int0($A.get<byte>(kept, i)) = 10 then let
-    val blanks = indent_of(kept, i, ls) - ls
-    val at = ls + blanks
+    val at = indent_of(kept, i, ls)
+    val blanks = at - ls
   in
     if at >= i then scan_lines(path, np, kept, m, i + 1, i + 1, line + 1, in_jobs, open_job, hs, he, hline, has_limit, hits)
     else if byte2int0($A.get<byte>(kept, at)) = ch('#') then
@@ -282,14 +282,14 @@ fn test_every_job_has_a_limit (): bool =
 (* The fixture's jobs: one with no timeout-minutes among others that have one or call a workflow, and one in a file of
    its own; both are reported *)
 fn test_fixture_without_limits_is_refused (): bool =
-  scan_path($A.text_lit("tests/static/job-timeouts/reject"), 33) = 2
+  scan_path($A.text_lit("tests/static/job-timeouts/reject"), 32) = 2
 
 (* A timeout-minutes of a job and a uses: of another, and the keys of a job that are not at its level: nothing to report *)
 fn test_fixture_with_limits_is_accepted (): bool =
-  scan_path($A.text_lit("tests/static/job-timeouts/accept"), 33) = 0
+  scan_path($A.text_lit("tests/static/job-timeouts/accept"), 32) = 0
 
 (* A path that is not there is a failure, not an empty tree *)
 fn test_missing_directory_is_a_failure (): bool =
-  scan_path($A.text_lit("tests/static/job-timeouts/not-there"), 36) = 1
+  scan_path($A.text_lit("tests/static/job-timeouts/not-there"), 35) = 1
 
 end
