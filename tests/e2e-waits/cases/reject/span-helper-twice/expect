@@ -1,0 +1,1 @@
+e2e/a.spec.js:3: a setTimeout sleep holds the test for a time; wait for an event (const lasting = (ms) => new Promise((resolve) => { setTimeout(() => { resolve();)

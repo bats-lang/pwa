@@ -6,7 +6,9 @@ description: >-
   Playwright version checked against a minimum, and one browsers
   directory kept between runs under one key. Call it by commit, as
   android.yml is called:
-  `uses: bats-lang/pwa/.github/actions/e2e-setup@<sha>`, after the checkout.
+  `uses: bats-lang/pwa/.github/actions/e2e-setup@<sha>`, after the checkout,
+  of any depth: the default one commit deep is enough on pull_request, push
+  and merge_group (bats-lang/pwa#354).
 inputs:
   node-version-file:
     description: >-
@@ -87,9 +89,13 @@ runs:
 
     # The compiler and packages as the caller pins them, and the tool of the steps below,
     # built from this action's own commit (bats-lang/quire#645; area: e2e-setup-tool, the
-    # setup and build as queue-passed's)
+    # setup and build as queue-passed's). The commit is one the caller's checkout holds at any
+    # depth: the caller's own BATS_COMMIT when an earlier step set it, else the checked-out commit
+    # (pwa#354)
     - name: Set up bats
       uses: bats-lang/bats/.github/actions/setup@8e978dfe7fac83726730361329c91b0e829beaad # bats 8e978df (#287)
+      with:
+        commit: ${{ env.BATS_COMMIT || github.sha }}
 
     - name: Build the e2e-setup tool
       shell: bash

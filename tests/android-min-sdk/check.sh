@@ -61,7 +61,8 @@ shift # pnpm@version
 echo "pnpm $*" >> "$STUB_LOG"
 case "$*" in
   "exec cap add android")
-    mkdir -p android/app/src/main/java/dev/bats/example
+    mkdir -p android/app/src/main/java/dev/bats/example android/gradle/wrapper
+    echo "distributionUrl=other" > android/gradle/wrapper/gradle-wrapper.properties
     : > android/app/src/main/java/dev/bats/example/MainActivity.java
     printf '<manifest><application><activity></activity></application></manifest>\n' > android/app/src/main/AndroidManifest.xml
     : > android/app/build.gradle

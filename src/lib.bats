@@ -18,6 +18,8 @@
 staload TR = "./test_run.sats"
 staload SP = "./static_pages.sats"
 staload PV = "./public_values.sats"
+staload EW = "./e2e_waits.sats"
+staload GW = "./gradle_wrapper.sats"
 
 (* ============================================================
    Builder-based API (generate file contents into builders)
@@ -49,8 +51,13 @@ staload PV = "./public_values.sats"
    platform and CLI, and the plugins bridge's atoms use, from bridge's
    table of them (bridge#119), so the app has every plugin an atom may
    call and pwa names none itself *)
+(* deprecated (plugin-overlap): the Android project gets build_capacitor_package_package_info, with bridge's package-info plugin (pwa#413); this keeps its type and its eight plugins, removed by bats-lang/pwa#415 *)
 #pub fn build_capacitor_package {n:nat | n + 900 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 900] $B.builder(m)): void
+
+(* build_capacitor_package with bridge's package-info plugin too, a larger bound: what the Android project gets (keyword: plugin-overlap, pwa#413) *)
+#pub fn build_capacitor_package_package_info {n:nat | n + 940 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 940] $B.builder(m)): void
 
 (* Gradle appended to android/app/build.gradle: the release build is
    signed with android/app/release.jks when it is there, with the
@@ -186,14 +193,6 @@ staload PV = "./public_values.sats"
    (bats-lang/quire#247). Fails when a text never shows, a file is not
    handed over once, the app crashes, or the page logs an error to the
    console. *)
-(* build_smoke_test_script_font_scale_devtools (bats-lang/pwa#154, pwa#201; android-smoke): the smoke script, and with the text shown it plays the system font scale 1.3 and 2.0 on the emulator and fails unless the page's text is about that many times as high as at 1.0 (the shell sets no textZoom, so the scale reaches the page) and fits the window. shown()
-   asks the page over DevTools whether it is visible and holds the text, as uiautomator's tree
-   stays partial on a slow emulator. Its text is longer, so its bound is 16000. The form
-   create_android_locked writes. *)
-(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_probes, which adds the probes of pwa#205; this keeps its type and its text, removed by bats-lang/pwa#218 *)
-#pub fn build_smoke_test_script_font_scale_devtools {ni:nat | ni < 256}{n:nat | n + 16000 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 16000] $B.builder(m), app_id: string ni): void
-
 (* a long press and taps at the points the app's probe files name (android-smoke, pwa#205) *)
 (* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_printed, which opens the app and plays the probes at each font scale (pwa#267); this keeps its type and its text, removed by bats-lang/pwa#270 *)
 #pub fn build_smoke_test_script_probes {ni:nat | ni < 256}{n:nat | n + 18560 <= $B.BUILDER_CAP}
@@ -209,13 +208,19 @@ staload PV = "./public_values.sats"
 #pub fn build_smoke_test_script_scaled_probes_printed {ni:nat | ni < 256}{n:nat | n + 20600 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 20600] $B.builder(m), app_id: string ni): void
 
-(* the newest form: build_smoke_test_script_scaled_probes_printed with the page-state script of the evidence naming each DevTools outcome (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value; the old form raised KeyError on a reply with no value. Its text is longer, so its bound is 21800. *)
+(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_completed, which waits for the user-completed event before the first launch (pwa#357); this keeps its type and its text, removed by pwa#358 *)
+(* a form: build_smoke_test_script_scaled_probes_printed with the page-state script of the evidence naming each DevTools outcome (android-smoke, pwa#335): a protocol error, an exception with its text and description, a result with no value with its type and description, and a value; the old form raised KeyError on a reply with no value. Its text is longer, so its bound is 21800. *)
 #pub fn build_smoke_test_script_scaled_probes_named {ni:nat | ni < 256}{n:nat | n + 21800 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 21800] $B.builder(m), app_id: string ni): void
 
+(* the newest form: build_smoke_test_script_scaled_probes_named with a wait, after the user's unlock, for system_server's user-completed event, which relaunches an app that is launched before it (android-smoke, pwa#357). Its text is longer, so its bound is 22485. *)
+#pub fn build_smoke_test_script_scaled_probes_completed {ni:nat | ni < 256}{n:nat | n + 22485 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 22485] $B.builder(m), app_id: string ni): void
+
 (* Writes a Capacitor project in project_dir for the PWA in web_dir
    (relative to project_dir): capacitor.config.json, package.json,
-   android-release.gradle, MainActivity.java, intent-filters.xml,
+   android-release.gradle, gradle-wrapper.properties (the Gradle pwa pins,
+   keyword: gradle-wrapper), MainActivity.java, intent-filters.xml,
    backup-rules.xml and data-extraction-rules.xml (Auto Backup keeps
    bridge's backed-up files only), .nvmrc and .java-version (the Node and
    Java versions the build reads), build-android.sh and smoke-test.sh. Running build-android.sh (Node,
@@ -457,20 +462,36 @@ implement build_capacitor_config (b, app_name, app_id, web_dir) = let
   val () = $B.bput(b, "}\n")
 in end
 
-implement build_capacitor_package (b) = let
+(* package.json up to the plugins' dependencies, shared by the two forms (keyword: plugin-overlap) *)
+fn _capacitor_package_head {n:nat | n + 137 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> $B.builder(n + 137)): void = let
   val () = $B.bput(b, "{\n")
   val () = $B.bput(b, "  \"name\": \"android-shell\",\n")
   val () = $B.bput(b, "  \"private\": true,\n")
   val () = $B.bput(b, "  \"dependencies\": {\n")
   val () = $B.bput(b, "    \"@capacitor/android\": \"^8.1.0\",\n")
   val () = $B.bput(b, "    \"@capacitor/core\": \"^8.1.0\",\n")
-  val () = $BR.produce_plugin_dependencies(b, "    ")
+in end
+
+(* package.json after the plugins' dependencies, shared by the two forms (keyword: plugin-overlap) *)
+fn _capacitor_package_tail {n:nat | n + 66 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> $B.builder(n + 66)): void = let
   val () = $B.bput(b, "\n  },\n")
   val () = $B.bput(b, "  \"devDependencies\": {\n")
   val () = $B.bput(b, "    \"@capacitor/cli\": \"^8.1.0\"\n")
   val () = $B.bput(b, "  }\n")
   val () = $B.bput(b, "}\n")
 in end
+
+implement build_capacitor_package (b) = let
+  val () = _capacitor_package_head(b)
+  val () = $BR.produce_plugin_dependencies(b, "    ")
+in _capacitor_package_tail(b) end
+
+implement build_capacitor_package_package_info (b) = let
+  val () = _capacitor_package_head(b)
+  val () = $BR.produce_plugin_dependencies_package_info(b, "    ")
+in _capacitor_package_tail(b) end
 
 implement build_android_gradle (b) = let
   val () = $B.bput(b, "\n// Appended by the pwa package's build-android.sh\n")
@@ -570,8 +591,8 @@ fn _android_script_min_sdk {k:pos | k < 1000}{n:nat | n + 1000 <= $B.BUILDER_CAP
 in end
 
 (* the script's text after its cap add, shared by the two forms *)
-fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1800 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 1800] $B.builder(m), web_dir: string nw): void = let
+fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1950 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 1950] $B.builder(m), web_dir: string nw): void = let
   val () = $B.bput(b, "if [ -n \"${ANDROID_KEYSTORE:-}\" ]; then\n")
   val () = $B.bput(b, "  cp \"$ANDROID_KEYSTORE\" android/app/release.jks\n")
   val () = $B.bput(b, "fi\n")
@@ -600,6 +621,8 @@ fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1800 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "  done\n")
   val () = $B.bput(b, "  rm -rf android/app/src/main/res/mipmap-anydpi-v26\n")
   val () = $B.bput(b, "fi\n")
+  val () = $B.bput(b, "# the Gradle pwa pins (gradle-wrapper.properties, bats-lang/pwa#192, keyword: gradle-wrapper)\n")
+  val () = $B.bput(b, "cp gradle-wrapper.properties android/gradle/wrapper/gradle-wrapper.properties\n")
   val () = $B.bput(b, "cat android-release.gradle >> android/app/build.gradle\n")
   val () = $B.bput(b, "$pnpm exec cap sync android\n")
   val () = $B.bput(b, "cd android\n")
@@ -607,8 +630,8 @@ fn _android_script_tail {nw:nat | nw < 256}{n:nat | n + 1800 <= $B.BUILDER_CAP}
 in end
 
 (* the locked script up to and with its install, shared by the two forms of it *)
-fn _android_script_locked_install {n:nat | n + 3000 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 3000] $B.builder(m)): void = let
+fn _android_script_locked_install {n:nat | n + 2900 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 2900] $B.builder(m)): void = let
   val () = _android_script_head(b)
   val () = $B.bput(b, "# The lock is checked before pnpm is fetched, so an app without one is told\n")
   val () = $B.bput(b, "# so at once, with nothing downloaded (bats-lang/pwa#164). The install is\n")
@@ -936,6 +959,22 @@ fn _smoke_unlock {n:nat | n + 326 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "# (SystemUI's theme overlays, the user-completed boot work) runs after it,\n")
   val () = $B.bput(b, "# and an app launched meanwhile is relaunched (android-smoke, pwa#207).\n")
   val () = $B.bput(b, "until [ \"$(adb shell am get-started-user-state 0 | tr -d '\\r')\" = RUNNING_UNLOCKED ]; do sleep 2; done\n")
+in end
+
+(* the wait for the user-completed event, after the wait of _smoke_unlock (android-smoke, pwa#357) *)
+fn _smoke_completed {n:nat | n + 685 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 685] $B.builder(m)): void = let
+  val () = $B.bput(b, "# The unlock is followed five seconds later by system_server's user-completed\n")
+  val () = $B.bput(b, "# event (SystemServiceManager: Calling onCompletedEventUser 0; the overlay,\n")
+  val () = $B.bput(b, "# wallpaper and UI mode services run), and an app launched before it is relaunched\n")
+  val () = $B.bput(b, "# while its first page loads (quire run 47175876643, pwa#357). It is logged once:\n")
+  val () = $B.bput(b, "# wait until the system log has it, and end the script when it does not come.\n")
+  val () = $B.bput(b, "polls=0\n")
+  val () = $B.bput(b, "until adb logcat -d -b system -s SystemServiceManager:I | tr -d '\\r' | grep -q 'Calling onCompletedEventUser 0$'; do\n")
+  val () = $B.bput(b, "  polls=$((polls + 1))\n")
+  val () = $B.bput(b, "  [ \"$polls\" -lt 60 ] || { echo \"No user-completed event of user 0 in the system log after two minutes (pwa#357)\"; exit 1; }\n")
+  val () = $B.bput(b, "  sleep 2\n")
+  val () = $B.bput(b, "done\n")
 in end
 
 (* the smoke test script up to its shown(), shared by every form (android-smoke) *)
@@ -1596,17 +1635,6 @@ fn _smoke_tail_b {n:nat | n + 180 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "exit $status\n")
 in end
 
-implement build_smoke_test_script_font_scale_devtools (b, app_id) = let
-  val () = _smoke_head_a1(b, app_id)
-  val () = _smoke_unlock(b)
-  val () = _smoke_head_a2(b)
-  val () = _smoke_shown_devtools(b)
-  val () = _smoke_head_b(b)
-  val () = _smoke_font_scale(b)
-  val () = _smoke_tail_a(b)
-  val () = _smoke_never_devtools(b)
-in _smoke_tail_b(b) end
-
 implement build_smoke_test_script_probes (b, app_id) = let
   val () = _smoke_head_a1(b, app_id)
   val () = _smoke_unlock(b)
@@ -1646,6 +1674,19 @@ in _smoke_tail_b(b) end
 implement build_smoke_test_script_scaled_probes_named (b, app_id) = let
   val () = _smoke_head_a1(b, app_id)
   val () = _smoke_unlock(b)
+  val () = _smoke_head_a2_named(b)
+  val () = _smoke_shown_devtools(b)
+  val () = _smoke_head_b(b)
+  val () = _smoke_font_scale(b)
+  val () = _smoke_probes_scaled_printed(b)
+  val () = _smoke_tail_a(b)
+  val () = _smoke_never_devtools(b)
+in _smoke_tail_b(b) end
+
+implement build_smoke_test_script_scaled_probes_completed (b, app_id) = let
+  val () = _smoke_head_a1(b, app_id)
+  val () = _smoke_unlock(b)
+  val () = _smoke_completed(b)
   val () = _smoke_head_a2_named(b)
   val () = _smoke_shown_devtools(b)
   val () = _smoke_head_b(b)
@@ -1785,11 +1826,14 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   val () = build_capacitor_config(cap_b, app_name, app_id, web_dir)
   val () = _write_to(project_dir, "capacitor.config.json", cap_b)
   var pkg_b = $B.create()
-  val () = build_capacitor_package(pkg_b)
+  val () = build_capacitor_package_package_info(pkg_b)
   val () = _write_to(project_dir, "package.json", pkg_b)
   var gr_b = $B.create()
   val () = build_android_gradle(gr_b)
   val () = _write_to(project_dir, "android-release.gradle", gr_b)
+  var gw_b = $B.create()
+  val () = $GW.build_gradle_wrapper_properties(gw_b, $GW.gradle_version(), $GW.gradle_sha256())
+  val () = _write_to(project_dir, "gradle-wrapper.properties", gw_b)
   var ma_b = $B.create()
   val () = build_main_activity(ma_b, app_id)
   val () = _write_to(project_dir, "MainActivity.java", ma_b)
@@ -1815,7 +1859,7 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   val () = $B.bput(jv_b, "21.0.12+8.0.LTS\n")
   val () = _write_to(project_dir, ".java-version", jv_b)
   var st_b = $B.create()
-  val () = build_smoke_test_script_scaled_probes_named(st_b, app_id)
+  val () = build_smoke_test_script_scaled_probes_completed(st_b, app_id)
 in _write_mode(project_dir, "smoke-test.sh", st_b, 493) end
 
 implement create_android_locked (app_name, app_id, web_dir, project_dir, mime) = let
@@ -1878,6 +1922,26 @@ implement pages_wanted () = $SP.pages_wanted ()
 implement pages_run () = $SP.pages_run ()
 
 (* ============================================================
+   gen-pwa e2e-waits (bats-lang/pwa#361, keyword: e2e waits)
+   ============================================================ *)
+
+(* Whether the program's first argument is "e2e-waits": an app's generator
+   then reads the specs of its e2e/ for a wait by time instead of generating.
+   Build tooling for the app's CI: nothing of it is part of what pwa
+   generates or of what the app runs. *)
+#pub fn e2e_waits_wanted (): bool
+
+(* gen-pwa e2e-waits [ROOT]: the findings of ROOT/e2e (waitForTimeout, a
+   setTimeout sleep, setCPUThrottlingRate, a wait limit past the test's
+   budget) said on standard output, one for each line, with its file and
+   line; 0 when there are none, 1 when there are (src/e2e_waits.bats) *)
+#pub fn e2e_waits_run (): int
+
+implement e2e_waits_wanted () = $EW.e2e_waits_wanted ()
+
+implement e2e_waits_run () = $EW.e2e_waits_run ()
+
+(* ============================================================
    gen-pwa values (bats-lang/pwa#244, keyword: public-values)
    ============================================================ *)
 
@@ -1896,3 +1960,85 @@ implement pages_run () = $SP.pages_run ()
 implement values_wanted () = $PV.values_wanted ()
 
 implement values_run () = $PV.values_run ()
+
+(* ============================================================
+   Tests (bats test): the Android project's package.json installs the
+   package-info plugin at the commit bridge's table pins (pwa#413,
+   keyword: plugin-overlap), and the old form keeps its eight plugins
+   ============================================================ *)
+
+$UNITTEST.run begin
+(* whether the k bytes of needle are the bytes of hay from i *)
+fun _same_at {l1,l2:agz}{k:nat | k <= $B.BUILDER_CAP}{i:nat | i + k <= $B.BUILDER_CAP}{j:nat | j <= k} .<k - j>.
+  (hay: !$A.borrow(byte, l1, $B.BUILDER_CAP), needle: !$A.borrow(byte, l2, $B.BUILDER_CAP),
+   i: int i, k: int k, j: int j): bool =
+  if j >= k then true
+  else if byte2int0($A.read<byte>(hay, i + j)) = byte2int0($A.read<byte>(needle, j)) then _same_at(hay, needle, i, k, j + 1)
+  else false
+
+(* whether the k bytes of needle are in the n bytes of hay, at i or later *)
+fun _found_from {l1,l2:agz}{n:nat | n <= $B.BUILDER_CAP}{k:pos | k <= $B.BUILDER_CAP}{i:nat | i <= n} .<n - i>.
+  (hay: !$A.borrow(byte, l1, $B.BUILDER_CAP), needle: !$A.borrow(byte, l2, $B.BUILDER_CAP),
+   n: int n, k: int k, i: int i): bool =
+  if i + k > n then false
+  else if _same_at(hay, needle, i, k, 0) then true
+  else _found_from(hay, needle, n, k, i + 1)
+
+(* whether the n bytes of hay hold the text s *)
+fn _has {l:agz}{n:nat | n <= $B.BUILDER_CAP}{sn:pos | sn <= 512}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n, s: string sn): bool = let
+  var line = $B.create()
+  val () = $B.bput(line, s)
+  val @(a, k) = $B.to_arr(line)
+  val @(fz, bv) = $A.freeze<byte>(a)
+  val r = (if k > 0 then _found_from(hay, bv, n, k, 0) else true): bool
+  val () = $A.drop<byte>(fz, bv)
+  val () = $A.free<byte>($A.thaw<byte>(fz))
+in r end
+
+(* whether the n bytes hold the package-info plugin's line, at the capacitor-plugins commit of bridge's table (its plugin_source) *)
+fn _has_package_info {l:agz}{n:nat | n <= $B.BUILDER_CAP}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n): bool =
+  _has(hay, n, "    \"@bats-lang/capacitor-package-info\": \"github:bats-lang/capacitor-plugins#c54bbbad7e76a4d4093f43ef98cd952445228ac3&path:/packages/package-info\"")
+
+(* whether the n bytes hold the lines of the eight plugins both forms install: SystemBars is Capacitor's Android runtime's, the others each a package of its own *)
+fn _has_the_eight {l:agz}{n:nat | n <= $B.BUILDER_CAP}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n): bool =
+  _has(hay, n, "    \"@capacitor/android\": \"^8.1.0\"")
+  && _has(hay, n, "    \"@capacitor/screen-orientation\": \"8.0.2\"")
+  && _has(hay, n, "    \"@capacitor-community/screen-brightness\": \"8.0.0\"")
+  && _has(hay, n, "    \"@capacitor/share\": \"8.0.3\"")
+  && _has(hay, n, "    \"@capacitor/filesystem\": \"8.1.5\"")
+  && _has(hay, n, "    \"@capacitor/browser\": \"8.0.5\"")
+  && _has(hay, n, "    \"@capacitor/app\": \"8.1.2\"")
+  && _has(hay, n, "    \"@bats-lang/capacitor-google-authorize\": \"github:bats-lang/capacitor-plugins#0c5fa45f7a38a8bbce1645c912e5a81a2e495735&path:/packages/google-authorize\"")
+
+(* what a form's package.json holds: 0 the package-info line, 1 the eight plugins' lines, 2 the eight and no package-info line *)
+fn _package_json_holds {w:nat | w <= 2} (text: $B.builder_v, what: int w): bool = let
+  val @(a, n) = $B.to_arr(text)
+  val @(fz, bv) = $A.freeze<byte>(a)
+  val r = (if what = 0 then _has_package_info(bv, n)
+           else if what = 1 then _has_the_eight(bv, n)
+           else _has_the_eight(bv, n) && not (_has_package_info(bv, n))): bool
+  val () = $A.drop<byte>(fz, bv)
+  val () = $A.free<byte>($A.thaw<byte>(fz))
+in r end
+
+(* the package.json the Android project gets installs the package-info plugin, pinned *)
+fn test_project_installs_package_info (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package_package_info(made)
+in _package_json_holds(made, 0) end
+
+(* and still the eight plugins it installed before, each at its pin *)
+fn test_project_keeps_the_eight (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package_package_info(made)
+in _package_json_holds(made, 1) end
+
+(* the old form keeps its eight plugins and has no package-info line *)
+fn test_old_form_without_package_info (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package(made)
+in _package_json_holds(made, 2) end
+end

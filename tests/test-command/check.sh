@@ -5,7 +5,8 @@
 # the port is free after the run; two runs at once take turns, the
 # second saying it waits; after kill -TERM of gen-pwa, and after a
 # failing run, nothing serves and no stand-in is left; the @serial run
-# has one worker; --timings names the JSON files; a caller's --workers
+# has one worker, the others the cores divided by the slots (also with
+# PWA_TEST_SLOTS=2); --timings names the JSON files; a caller's --workers
 # makes one run; a browser older than Playwright expects, or none, is
 # said, with both revisions; a path with a NUL does not stop the server;
 # without --timings the caller's own JSON report is left alone; an
@@ -59,7 +60,12 @@ ports() { sed -n 's|^url http://127.0.0.1:||p' "$1"; }
 run "$TMP/a.log" --timings "$TMP/times" -- --project x > "$TMP/a.out" 2>&1 || { echo "FAIL: a passing run"; cat "$TMP/a.out" "$TMP/a.log"; exit 1; }
 [ "$(grep -c '^fetched 200 application/wasm' "$TMP/a.log")" = 2 ] || { echo "FAIL: dist/pwa not served as wasm"; cat "$TMP/a.log"; exit 1; }
 grep -q '^start [0-9]* test --grep @serial --workers=1 --pass-with-no-tests --reporter=list,json --project x$' "$TMP/a.log" || { echo "FAIL: the serial run"; cat "$TMP/a.log"; exit 1; }
-grep -q '^start [0-9]* test --grep-invert @serial --workers=[0-9]* --pass-with-no-tests --reporter=list,json --project x$' "$TMP/a.log" || { echo "FAIL: the parallel run"; cat "$TMP/a.log"; exit 1; }
+# the parallel run's workers: the cores divided by the slots, at least 1 (keyword: workers measured)
+cores=$(getconf _NPROCESSORS_ONLN)
+grep -q "^start [0-9]* test --grep-invert @serial --workers=$cores --pass-with-no-tests --reporter=list,json --project x\$" "$TMP/a.log" || { echo "FAIL: the parallel run on $cores workers"; cat "$TMP/a.log"; exit 1; }
+half=$((cores / 2)); [ "$half" -ge 1 ] || half=1
+PWA_TEST_SLOTS=2 run "$TMP/s2.log" -- --project x > "$TMP/s2.out" 2>&1 || { echo "FAIL: a run with PWA_TEST_SLOTS=2"; cat "$TMP/s2.out"; exit 1; }
+grep -q "^start [0-9]* test --grep-invert @serial --workers=$half --pass-with-no-tests --project x\$" "$TMP/s2.log" || { echo "FAIL: the parallel run on $half workers with PWA_TEST_SLOTS=2"; cat "$TMP/s2.log"; exit 1; }
 grep -q "^json $TMP/times/serial.json$" "$TMP/a.log" && grep -q "^json $TMP/times/parallel.json$" "$TMP/a.log" || { echo "FAIL: --timings"; cat "$TMP/a.log"; exit 1; }
 grep -q "^browsers $TMP/browsers$" "$TMP/a.log" || { echo "FAIL: the browsers' location"; exit 1; }
 [ "$(grep -c '^nul 400$' "$TMP/a.log")" = 2 ] && [ "$(grep -c '^after nul 200$' "$TMP/a.log")" = 2 ] || { echo "FAIL: a path with a NUL"; cat "$TMP/a.log"; exit 1; }

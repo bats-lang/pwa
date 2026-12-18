@@ -9,6 +9,7 @@ unsafe = false
 "builder" = ""
 "env" = ""
 "file" = ""
+"json" = ""
 "list" = ""
 "path" = ""
 "process" = ""
