@@ -332,7 +332,8 @@ jobs:
 
   # The queue-passed action itself (bats-lang/pwa#215), called as an app calls
   # it, from a fixture of the API's answer in place of the API: a push of a sha
-  # the queue passed skips and names the queue run, and any other event never does
+  # the queue passed skips and names the queue run, a pull request whose head a
+  # dispatch run passed skips and names that run (pwa#416), and a nightly run never does
   queue-passed-action:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
@@ -359,6 +360,22 @@ jobs:
           SKIP: ${{ steps.passed.outputs.skip }}
           RUN_URL: ${{ steps.passed.outputs.run-url }}
         run: test "$SKIP" = true && test "$RUN_URL" = https://github.com/bats-lang/quire/actions/runs/40229598535
+
+      # a pull request whose head a workflow_dispatch run passed (pwa#416)
+      - name: A pull request whose head a dispatch run passed
+        id: dispatched
+        uses: ./.github/actions/queue-passed
+        with:
+          event: pull_request
+          sha: bceb80858a9cd0955268f51f8046903e52eefb48
+          workflow-ref: bats-lang/quire/.github/workflows/check.yml@refs/heads/main
+          runs-file: tests/queue-passed/answers/dispatch-passed.json
+
+      - name: It skips and names the dispatch run
+        env:
+          SKIP: ${{ steps.dispatched.outputs.skip }}
+          RUN_URL: ${{ steps.dispatched.outputs.run-url }}
+        run: test "$SKIP" = true && test "$RUN_URL" = https://github.com/bats-lang/quire/actions/runs/50268757261
 
       - name: The same answer asked by a nightly run
         id: nightly
