@@ -1,0 +1,15 @@
+## Hunt: 11 fresh jobs
+
+1 passed, 1 failed, 1 signaled, 1 hung, 1 unknown, 1 with no result, 5 unexpected
+
+* job 1: passed
+* job 2: hung
+* job 3: failed 3
+* job 4: signaled 15
+* job 5: unknown
+* job 6: no result (the job ended without writing one)
+* job 7: unexpected result: hung
+* job 8: unexpected result: failed 
+* job 9: unexpected result: failed 123456
+* job 10: unexpected result: passed
+* job 11: unexpected result: ??[31mred
