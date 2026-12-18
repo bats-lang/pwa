@@ -1939,3 +1939,76 @@ implement e2e_waits_run () = $EW.e2e_waits_run ()
 implement values_wanted () = $PV.values_wanted ()
 
 implement values_run () = $PV.values_run ()
+
+(* ============================================================
+   Tests (bats test): the Android project's package.json installs the
+   package-info plugin at the commit bridge's table pins (pwa#413,
+   keyword: plugin-overlap), and the old form keeps its eight plugins
+   ============================================================ *)
+
+$UNITTEST.run begin
+(* whether the k bytes of needle are the bytes of hay from i *)
+fun _same_at {l1,l2:agz}{k:nat | k <= $B.BUILDER_CAP}{i:nat | i + k <= $B.BUILDER_CAP}{j:nat | j <= k} .<k - j>.
+  (hay: !$A.borrow(byte, l1, $B.BUILDER_CAP), needle: !$A.borrow(byte, l2, $B.BUILDER_CAP),
+   i: int i, k: int k, j: int j): bool =
+  if j >= k then true
+  else if byte2int0($A.read<byte>(hay, i + j)) = byte2int0($A.read<byte>(needle, j)) then _same_at(hay, needle, i, k, j + 1)
+  else false
+
+(* whether the k bytes of needle are in the n bytes of hay, at i or later *)
+fun _found_from {l1,l2:agz}{n:nat | n <= $B.BUILDER_CAP}{k:pos | k <= $B.BUILDER_CAP}{i:nat | i <= n} .<n - i>.
+  (hay: !$A.borrow(byte, l1, $B.BUILDER_CAP), needle: !$A.borrow(byte, l2, $B.BUILDER_CAP),
+   n: int n, k: int k, i: int i): bool =
+  if i + k > n then false
+  else if _same_at(hay, needle, i, k, 0) then true
+  else _found_from(hay, needle, n, k, i + 1)
+
+(* whether the text holds the line *)
+fn _holds (text: $B.builder_v, line: $B.builder_v): bool = let
+  val @(a1, n) = $B.to_arr(text)
+  val @(a2, k) = $B.to_arr(line)
+  val @(fz1, bv1) = $A.freeze<byte>(a1)
+  val @(fz2, bv2) = $A.freeze<byte>(a2)
+  val r = (if k > 0 then _found_from(bv1, bv2, n, k, 0) else true): bool
+  val () = $A.drop<byte>(fz1, bv1)
+  val () = $A.free<byte>($A.thaw<byte>(fz1))
+  val () = $A.drop<byte>(fz2, bv2)
+  val () = $A.free<byte>($A.thaw<byte>(fz2))
+in r end
+
+(* whether the text holds the package-info plugin's line, at the capacitor-plugins commit of bridge's table (its plugin_source) *)
+fn _holds_package_info (text: $B.builder_v): bool = let
+  var line = $B.create()
+  val () = $B.bput(line, "    \"@bats-lang/capacitor-package-info\": \"github:bats-lang/capacitor-plugins#")
+  val () = $B.bput(line, "c54bbbad7e76a4d4093f43ef98cd952445228ac3&path:/packages/package-info\"")
+in _holds(text, line) end
+
+(* whether the text holds the google-authorize plugin's line, one of the eight both forms have *)
+fn _holds_google_authorize (text: $B.builder_v): bool = let
+  var line = $B.create()
+  val () = $B.bput(line, "    \"@bats-lang/capacitor-google-authorize\": \"github:bats-lang/capacitor-plugins#")
+  val () = $B.bput(line, "0c5fa45f7a38a8bbce1645c912e5a81a2e495735&path:/packages/google-authorize\"")
+in _holds(text, line) end
+
+(* the package.json the Android project gets installs the package-info plugin, pinned *)
+fn test_project_installs_package_info (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package_package_info(made)
+in _holds_package_info(made) end
+
+(* and still the eight plugins it installed before *)
+fn test_project_keeps_the_eight (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package_package_info(made)
+in _holds_google_authorize(made) end
+
+(* the old form keeps its eight plugins and has no package-info line *)
+fn test_old_form_without_package_info (): bool = let
+  var with_eight = $B.create()
+  val () = build_capacitor_package(with_eight)
+  val eight = _holds_google_authorize(with_eight)
+  var without = $B.create()
+  val () = build_capacitor_package(without)
+  val package_info = _holds_package_info(without)
+in eight && not (package_info) end
+end
