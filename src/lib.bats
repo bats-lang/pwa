@@ -54,6 +54,10 @@ staload GW = "./gradle_wrapper.sats"
 #pub fn build_capacitor_package {n:nat | n + 900 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 900] $B.builder(m)): void
 
+(* build_capacitor_package with bridge's package-info plugin too, a larger bound: what the Android project gets (keyword: plugin-overlap, pwa#413) *)
+#pub fn build_capacitor_package_package_info {n:nat | n + 940 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 940] $B.builder(m)): void
+
 (* Gradle appended to android/app/build.gradle: the release build is
    signed with android/app/release.jks when it is there, with the
    passwords and alias from the environment (ANDROID_KEYSTORE_PASSWORD,
@@ -457,20 +461,36 @@ implement build_capacitor_config (b, app_name, app_id, web_dir) = let
   val () = $B.bput(b, "}\n")
 in end
 
-implement build_capacitor_package (b) = let
+(* package.json up to the plugins' dependencies, shared by the two forms (keyword: plugin-overlap) *)
+fn _capacitor_package_head {n:nat | n + 137 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> $B.builder(n + 137)): void = let
   val () = $B.bput(b, "{\n")
   val () = $B.bput(b, "  \"name\": \"android-shell\",\n")
   val () = $B.bput(b, "  \"private\": true,\n")
   val () = $B.bput(b, "  \"dependencies\": {\n")
   val () = $B.bput(b, "    \"@capacitor/android\": \"^8.1.0\",\n")
   val () = $B.bput(b, "    \"@capacitor/core\": \"^8.1.0\",\n")
-  val () = $BR.produce_plugin_dependencies(b, "    ")
+in end
+
+(* package.json after the plugins' dependencies, shared by the two forms (keyword: plugin-overlap) *)
+fn _capacitor_package_tail {n:nat | n + 66 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> $B.builder(n + 66)): void = let
   val () = $B.bput(b, "\n  },\n")
   val () = $B.bput(b, "  \"devDependencies\": {\n")
   val () = $B.bput(b, "    \"@capacitor/cli\": \"^8.1.0\"\n")
   val () = $B.bput(b, "  }\n")
   val () = $B.bput(b, "}\n")
 in end
+
+implement build_capacitor_package (b) = let
+  val () = _capacitor_package_head(b)
+  val () = $BR.produce_plugin_dependencies(b, "    ")
+in _capacitor_package_tail(b) end
+
+implement build_capacitor_package_package_info (b) = let
+  val () = _capacitor_package_head(b)
+  val () = $BR.produce_plugin_dependencies_package_info(b, "    ")
+in _capacitor_package_tail(b) end
 
 implement build_android_gradle (b) = let
   val () = $B.bput(b, "\n// Appended by the pwa package's build-android.sh\n")
@@ -1805,7 +1825,7 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   val () = build_capacitor_config(cap_b, app_name, app_id, web_dir)
   val () = _write_to(project_dir, "capacitor.config.json", cap_b)
   var pkg_b = $B.create()
-  val () = build_capacitor_package(pkg_b)
+  val () = build_capacitor_package_package_info(pkg_b)
   val () = _write_to(project_dir, "package.json", pkg_b)
   var gr_b = $B.create()
   val () = build_android_gradle(gr_b)
