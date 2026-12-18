@@ -8,6 +8,23 @@
    android-sdk-pins key
    android-sdk-pins decide MARKER
    android-sdk-pins build-again LOG PROGRAM [ARGUMENT]
+   android-sdk-pins fingerprints KEYSTORE
+
+   fingerprints prints the SHA-1 and SHA-256 fingerprints of the certificate of the alias
+   KEY_ALIAS in KEYSTORE (bats-lang/pwa#96, #384; area keyword key-fingerprints,
+   .claude/rules/key-fingerprints.md), as android.yml's step 'Signing key fingerprints'
+   calls it, from keytool -list -v (found on PATH), the password KEYSTORE_PASSWORD handed
+   by its name (-storepass:env), so it is on no command line and never printed. Play
+   re-signs what is uploaded with its own key, so an Android OAuth client registered with
+   the upload key's SHA-1 signs in on a sideloaded APK and fails only on the app installed
+   from Play: with PLAY_SIGNING_SHA1 set and not empty (Play Console, Protected with Play,
+   Play app signing, App signing key certificate) it exits 1 unless that is a SHA-1
+   fingerprint (20 bytes of hex, colon separated, either case, one line) other than the
+   key's; nothing of a refused value is printed. With GITHUB_STEP_SUMMARY set and not
+   empty the fingerprints are added to that file. Exit 1 when keytool fails (a wrong
+   password or alias: its output, which holds no password, is shown on stderr) or prints
+   no fingerprint, 2 when KEY_ALIAS or KEYSTORE_PASSWORD is unset or empty or the
+   arguments are not these. The fingerprints are public: every signed APK carries them.
 
    build-again runs the Android build of android.yml (bats-lang/pwa#276; area keyword
    android-gradle-retry, .claude/rules/android-gradle-retry.md): PROGRAM [ARGUMENT],
@@ -898,13 +915,13 @@ fn _read_file {l:agz}{size:pos}
   val () = $A.free<byte>($A.thaw<byte>(frozen_path))
 in result end
 
-(* The content as the file at path, created or emptied first; whether it was written
-   and closed. Both are consumed. *)
-fn _write_file (path: $B.builder_v, content: $B.builder_v): bool = let
+(* The content written to the file at path, opened as opening says; whether it was
+   written and closed. Both are consumed. *)
+fn _write_file_with (path: $B.builder_v, content: $B.builder_v, opening: $F.opening): bool = let
   val () = _put(path, 0)
   val @(path_array, _) = $B.to_arr(path)
   val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
-  val written = (case+ $F.file_open(path_borrow, 524288, $F.WriteOnly(), $F.CreateOrTruncate(),
+  val written = (case+ $F.file_open(path_borrow, 524288, $F.WriteOnly(), opening,
     420) of
     | ~$R.err(_) => let val () = $B.builder_free(content) in false end
     | ~$R.ok(fd) => let
@@ -922,6 +939,10 @@ fn _write_file (path: $B.builder_v, content: $B.builder_v): bool = let
   val () = $A.drop<byte>(frozen_path, path_borrow)
   val () = $A.free<byte>($A.thaw<byte>(frozen_path))
 in written end
+
+(* The same, the file created or emptied first *)
+fn _write_file (path: $B.builder_v, content: $B.builder_v): bool =
+  _write_file_with(path, content, $F.CreateOrTruncate())
 
 (* stdout gets the builder's bytes; the builder is consumed *)
 fn _print_builder (text: $B.builder_v): void = let
@@ -1825,6 +1846,235 @@ in
     1, attempts, attempts, pause)
 end
 
+(* ============================================================
+   fingerprints: the signing key's SHA-1 and SHA-256 (bats-lang/pwa#96; area
+   keyword key-fingerprints, .claude/rules/key-fingerprints.md)
+   ============================================================ *)
+
+(* The output of a pipe up to its end appended to out (cut at the builder's cap, the
+   rest read and dropped so that the writer is never left blocked); left bounds the reads *)
+fun _read_all {left:nat} .<left>.
+  (fd: !$F.fd, out: !$B.builder_v >> $B.builder_v, left: int left): void =
+  if left <= 0 then ()
+  else let
+    val buffer = $A.alloc<byte>(4096)
+    val count = (case+ $F.file_read(fd, buffer, 4096) of
+      | ~$R.ok(count) => count | ~$R.err(_) => 0): [count:nat | count <= 4096] int count
+    val @(frozen, view) = $A.freeze<byte>(buffer)
+    val () = _put_range(view, 0, count, 4096, out)
+    val () = $A.drop<byte>(frozen, view)
+    val () = $A.free<byte>($A.thaw<byte>(frozen))
+  in if count = 0 then () else _read_all(fd, out, left - 1) end
+
+(* keytool -list -v of the alias KEY_ALIAS in the keystore (the arguments' bytes
+   [start, stop)), the password handed by its name (-storepass:env, on no command
+   line): its standard output appended to out (where keytool says why it failed too),
+   and its status, ~1 when it could not be run. Its stderr is shown. *)
+fn _listing {l:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}
+  (bytes: !$A.borrow(byte, l, 4096), start: int start, stop: int stop,
+   out: !$B.builder_v >> $B.builder_v): int = let
+  val @(nul_proof | path) = $P.path_of_string_proved("keytool")
+  val @(frozen_path, path_borrow) = $A.barr_freeze(path)
+  val argv = $L.list_vt_cons(_argument_of("keytool"), $L.list_vt_cons(_argument_of("-list"),
+    $L.list_vt_cons(_argument_of("-v"), $L.list_vt_cons(_argument_of("-keystore"),
+    $L.list_vt_cons(_argument_bytes(bytes, start, stop), $L.list_vt_cons(_argument_of("-storepass:env"),
+    $L.list_vt_cons(_argument_of("KEYSTORE_PASSWORD"), _arguments2(_argument_of("-alias"),
+    _env_argument("KEY_ALIAS")))))))))
+  val status = (case+ $P.spawn_inherit_env_proved(nul_proof | path_borrow, argv, $P.dev_null(), $P.pipe_new(), $P.inherit()) of
+    | ~$R.ok(spawned) => let
+        val+ ~$P.spawn_pipes_mk(child, stdin_pipe, stdout_pipe, stderr_pipe) = spawned
+        val () = $P.pipe_end_close(stdin_pipe)
+        val () = $P.pipe_end_close(stderr_pipe)
+        val+ ~$P.pipe_fd(stdout_fd) = stdout_pipe
+        val () = _read_all(stdout_fd, out, 1024)
+        val () = $R.discard<int><$F.io_error>($F.file_close(stdout_fd))
+      in (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(code) => code | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1) end
+    | ~$R.err(_) => ~1): int
+  val () = $A.cborrow_drop(frozen_path, path_borrow)
+  val () = $A.barr_free($A.barr_thaw(frozen_path))
+in status end
+
+fn _is_space (value: int): bool = value = 32 || (value >= 9 && value <= 13)
+
+(* The first place at or after start that is not a space (only_blank: not the byte 32;
+   else: not white space), else size *)
+fun _skip_space {l:agz}{cap:pos}{size:nat | size <= cap}{start:nat | start <= size} .<size - start>.
+  (bytes: !$A.borrow(byte, l, cap), size: int size, start: int start, only_blank: bool)
+  : [found:nat | start <= found; found <= size] int found =
+  if start >= size then start
+  else let
+    val value = byte2int0($A.read<byte>(bytes, start))
+  in
+    if (if only_blank then value = 32 else _is_space(value) && value <> 10)
+    then _skip_space(bytes, size, start + 1, only_blank) else start
+  end
+
+(* The value of the first line from start that is white space, the name and its colon
+   (SHA1:), then spaces, as [value_start, line_end); empty at size when there is none *)
+fun _field {l:agz}{cap:pos}{size:nat | size <= cap}{start:nat | start <= size}{name_size:nat} .<size - start>.
+  (bytes: !$A.borrow(byte, l, cap), size: int size, start: int start, name: string name_size)
+  : [value_start:nat][value_stop:int | value_start <= value_stop; value_stop <= size] @(int value_start, int value_stop) =
+  if start >= size then @(size, size)
+  else let
+    val name_start = _skip_space(bytes, size, start, false)
+    val line_end = _find_byte(bytes, size, name_start, 10)
+    val name_end = name_start + _length(name)
+  in
+    if name_end > line_end then
+      (if line_end >= size then @(size, size) else _field(bytes, size, line_end + 1, name))
+    else if _literal_at(bytes, line_end, name_start, name) then let
+      val value_start = _skip_space(bytes, line_end, name_end, true)
+    in @(value_start, line_end) end
+    else if line_end >= size then @(size, size)
+    else _field(bytes, size, line_end + 1, name)
+  end
+
+fn _upper_hex_digit (value: int): bool = (value >= 48 && value <= 57) || (value >= 65 && value <= 70)
+
+(* Whether bytes[start, stop) is pairs bytes in upper case hex, colon separated (AA:BB:...) *)
+fn _hex_pairs {l:agz}{cap:pos}{start:nat}{stop:int | start <= stop; stop <= cap}{pairs:pos}
+  (bytes: !$A.borrow(byte, l, cap), start: int start, stop: int stop, pairs: int pairs): bool = let
+  fun loop {i:nat | start + i <= stop} .<stop - start - i>.
+    (bytes: !$A.borrow(byte, l, cap), i: int i): bool =
+    if start + i >= stop then true
+    else let
+      val value = byte2int0($A.read<byte>(bytes, start + i))
+      val at_colon = (i - (i / 3) * 3 = 2): bool
+    in
+      if (if at_colon then value = 58 else _upper_hex_digit(value)) then loop(bytes, i + 1) else false
+    end
+in stop - start = 3 * pairs - 1 && loop(bytes, 0) end
+
+(* bytes[start, stop) with a to f made upper case, appended to out *)
+fun _put_upper {l:agz}{cap:pos}{start:nat}{stop:int | start <= stop; stop <= cap} .<stop - start>.
+  (bytes: !$A.borrow(byte, l, cap), start: int start, stop: int stop, out: !$B.builder_v >> $B.builder_v): void =
+  if start >= stop then ()
+  else let
+    val value = byte2int0($A.read<byte>(bytes, start))
+    val () = _put(out, (if value >= 97 && value <= 102 then value - 32 else value))
+  in _put_upper(bytes, start + 1, stop, out) end
+
+(* The Play signing SHA-1 (PLAY_SIGNING_SHA1, set and not empty) checked against the
+   key's (bytes[start, stop)): 0 when it is a SHA-1 fingerprint, in either case, other
+   than the key's; else 1, and nothing of the value is printed *)
+fn _play_check {l:agz}{start:nat}{stop:int | start <= stop; stop <= 524288}
+  (listing: !$A.borrow(byte, l, 524288), start: int start, stop: int stop, value: $B.builder_v): int = let
+  val @(value_array, value_size) = $B.to_arr(value)
+  val @(value_frozen, value_view) = $A.freeze<byte>(value_array)
+  val one_line = (_find_byte(value_view, value_size, 0, 10) >= value_size): bool
+  var upper : $B.builder_v = $B.create()
+  val () = _put_upper(value_view, 0, value_size, upper)
+  val () = $A.drop<byte>(value_frozen, value_view)
+  val () = $A.free<byte>($A.thaw<byte>(value_frozen))
+  val @(upper_array, upper_size) = $B.to_arr(upper)
+  val @(upper_frozen, upper_view) = $A.freeze<byte>(upper_array)
+  val code = (if ~one_line then let
+      val () = _say_text("error: play-signing-sha1 is not a SHA-1 fingerprint (it has more than one line)\n")
+    in 1 end
+    else if ~_hex_pairs(upper_view, 0, upper_size, 20) then let
+      val () = _say_text("error: play-signing-sha1 is not a SHA-1 fingerprint (AA:BB:... , 20 bytes)\n")
+    in 1 end
+    else if _same_text(upper_view, 0, upper_size, listing, start, stop) then let
+      val () = _say_text("error: play-signing-sha1 is the upload key's SHA-1, not Play's app signing key's\n")
+    in 1 end
+    else let
+      var line : $B.builder_v = $B.create()
+      val () = _bput(line, "Play app signing SHA-1: ")
+      val () = _put_range(upper_view, 0, upper_size, 524288, line)
+      val () = _bput(line, " (not the upload key's)\n")
+      val () = _print_builder(line)
+    in 0 end): int
+  val () = $A.drop<byte>(upper_frozen, upper_view)
+  val () = $A.free<byte>($A.thaw<byte>(upper_frozen))
+in code end
+
+(* The fingerprints added to the file at path when is_set (the builder consumed): whether
+   they were, true when not is_set *)
+fn _summarize {l:agz}{sha1_start:nat}{sha1_stop:int | sha1_start <= sha1_stop; sha1_stop <= 524288}
+  {sha256_start:nat}{sha256_stop:int | sha256_start <= sha256_stop; sha256_stop <= 524288}
+  (listing: !$A.borrow(byte, l, 524288), sha1_start: int sha1_start, sha1_stop: int sha1_stop,
+   sha256_start: int sha256_start, sha256_stop: int sha256_stop, is_set: bool, path: $B.builder_v): bool =
+  if is_set then let
+    var summary : $B.builder_v = $B.create()
+    val () = _bput(summary, "## Android signing key (upload key)\n\n| | |\n|---|---|\n| SHA-1 | `")
+    val () = _put_range(listing, sha1_start, sha1_stop, 524288, summary)
+    val () = _bput(summary, "` |\n| SHA-256 | `")
+    val () = _put_range(listing, sha256_start, sha256_stop, 524288, summary)
+    val () = _bput(summary, "` |\n\nApps installed from Google Play carry Play's app signing key instead; its SHA-1 is in Play Console, Protected with Play, Play app signing.\n")
+  in _write_file_with(path, summary, $F.CreateOrAppend()) end
+  else let val () = $B.builder_free(path) in true end
+
+(* After the summary (whether it was written): the Play signing SHA-1 checked when
+   is_set (the builder consumed): 0, else 1 *)
+fn _after_summary {l:agz}{start:nat}{stop:int | start <= stop; stop <= 524288}
+  (listing: !$A.borrow(byte, l, 524288), start: int start, stop: int stop,
+   summarized: bool, is_set: bool, play: $B.builder_v): int =
+  if ~summarized then let
+    val () = $B.builder_free(play)
+    val () = _say_text("error: cannot add the fingerprints to GITHUB_STEP_SUMMARY\n")
+  in 1 end
+  else if is_set then _play_check(listing, start, stop, play)
+  else let val () = $B.builder_free(play) in 0 end
+
+(* The two fingerprints printed, added to the job summary (GITHUB_STEP_SUMMARY, when
+   set and not empty), then the Play signing SHA-1 checked: 0, else 1 *)
+fn _report {l:agz}{sha1_start:nat}{sha1_stop:int | sha1_start <= sha1_stop; sha1_stop <= 524288}
+  {sha256_start:nat}{sha256_stop:int | sha256_start <= sha256_stop; sha256_stop <= 524288}
+  (listing: !$A.borrow(byte, l, 524288), sha1_start: int sha1_start, sha1_stop: int sha1_stop,
+   sha256_start: int sha256_start, sha256_stop: int sha256_stop): int = let
+  var lines : $B.builder_v = $B.create()
+  val () = _bput(lines, "Upload key SHA-1: ")
+  val () = _put_range(listing, sha1_start, sha1_stop, 524288, lines)
+  val () = _bput(lines, "\nUpload key SHA-256: ")
+  val () = _put_range(listing, sha256_start, sha256_stop, 524288, lines)
+  val () = _bput(lines, "\n")
+  val () = _print_builder(lines)
+  (* the fingerprints in the log before any refusal on stderr *)
+  val () = fileref_flush(stdout_ref)
+  var summary_path : $B.builder_v = $B.create()
+  val summary_set = _env("GITHUB_STEP_SUMMARY", summary_path)
+  val summarized = _summarize(listing, sha1_start, sha1_stop, sha256_start, sha256_stop, summary_set, summary_path)
+  var play : $B.builder_v = $B.create()
+  val play_set = _env("PLAY_SIGNING_SHA1", play)
+in _after_summary(listing, sha1_start, sha1_stop, summarized, play_set, play) end
+
+(* fingerprints <keystore>, see the header: 0, 1 when the key cannot be listed or a
+   check refuses, 2 when KEY_ALIAS or KEYSTORE_PASSWORD is unset or empty *)
+fn _fingerprints {l:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}
+  (bytes: !$A.borrow(byte, l, 4096), start: int start, stop: int stop): int =
+  if ~_env_set("KEY_ALIAS") then let
+    val () = _say_text("error: KEY_ALIAS is not set\n")
+  in 2 end
+  else if ~_env_set("KEYSTORE_PASSWORD") then let
+    val () = _say_text("error: KEYSTORE_PASSWORD is not set\n")
+  in 2 end
+  else let
+    var listing : $B.builder_v = $B.create()
+    val status = _listing(bytes, start, stop, listing)
+    val @(array, size) = $B.to_arr(listing)
+    val @(frozen, view) = $A.freeze<byte>(array)
+    val code = (if status <> 0 then let
+        var shown : $B.builder_v = $B.create()
+        val () = _put_range(view, 0, size, 524288, shown)
+        val () = _say(shown)
+        val () = _say_text("error: keytool could not list the alias in the keystore\n")
+      in 1 end
+      else let
+        val @(sha1_start, sha1_stop) = _field(view, size, 0, "SHA1:")
+        val @(sha256_start, sha256_stop) = _field(view, size, 0, "SHA256:")
+      in
+        if ~_hex_pairs(view, sha1_start, sha1_stop, 20) then let
+          val () = _say_text("error: no SHA-1 fingerprint for the alias in the keystore\n")
+        in 1 end
+        else if ~_hex_pairs(view, sha256_start, sha256_stop, 32) then let
+          val () = _say_text("error: no SHA-256 fingerprint for the alias in the keystore\n")
+        in 1 end
+        else _report(view, sha1_start, sha1_stop, sha256_start, sha256_stop)
+      end): int
+    val () = $A.drop<byte>(frozen, view)
+    val () = $A.free<byte>($A.thaw<byte>(frozen))
+  in code end
+
 fn _status (code: int): void =
   if code <> 0 then exit_void(code) else ()
 
@@ -1846,12 +2096,20 @@ implement main0 () = let
     && _is(arguments_borrow, command_start, command_stop, "repin", 4096)): bool
   val is_decide = (arguments_size < 4095
     && _is(arguments_borrow, command_start, command_stop, "decide", 4096)): bool
+  val is_fingerprints = (arguments_size < 4095
+    && _is(arguments_borrow, command_start, command_stop, "fingerprints", 4096)): bool
   val status = (if arguments_size < 4095 && _is_key(arguments_borrow, arguments_size) then _key()
     else if is_decide then
       (if feed_stop > feed_start && extra_start >= arguments_size
        then _decide(arguments_borrow, feed_start, feed_stop)
        else let
          val () = _say_text("usage: android-sdk-pins decide MARKER\n")
+       in 2 end)
+    else if is_fingerprints then
+      (if feed_stop > feed_start && extra_start >= arguments_size
+       then _fingerprints(arguments_borrow, feed_start, feed_stop)
+       else let
+         val () = _say_text("usage: android-sdk-pins fingerprints KEYSTORE\n")
        in 2 end)
     else if is_build_again then
       (if feed_stop > feed_start && program_stop > program_start && sixth_start >= arguments_size
@@ -1868,7 +2126,7 @@ implement main0 () = let
        in 2 end)
     else if ~usable then let
       val () = _say_text(
-        "usage: android-sdk-pins install <sdk-root> | repin <feed-directory> | key | decide <marker> | build-again <log> <program> [<argument>]\n")
+        "usage: android-sdk-pins install <sdk-root> | repin <feed-directory> | key | decide <marker> | build-again <log> <program> [<argument>] | fingerprints <keystore>\n")
     in 2 end
     else let
       val pins = $A.alloc<byte>(65536)
