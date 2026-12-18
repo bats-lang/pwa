@@ -51,6 +51,7 @@ staload GW = "./gradle_wrapper.sats"
    platform and CLI, and the plugins bridge's atoms use, from bridge's
    table of them (bridge#119), so the app has every plugin an atom may
    call and pwa names none itself *)
+(* deprecated (plugin-overlap): the Android project gets build_capacitor_package_package_info, with bridge's package-info plugin (pwa#413); this keeps its type and its eight plugins, removed by bats-lang/pwa#415 *)
 #pub fn build_capacitor_package {n:nat | n + 900 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 900] $B.builder(m)): void
 
@@ -1983,52 +1984,61 @@ fun _found_from {l1,l2:agz}{n:nat | n <= $B.BUILDER_CAP}{k:pos | k <= $B.BUILDER
   else if _same_at(hay, needle, i, k, 0) then true
   else _found_from(hay, needle, n, k, i + 1)
 
-(* whether the text holds the line *)
-fn _holds (text: $B.builder_v, line: $B.builder_v): bool = let
-  val @(a1, n) = $B.to_arr(text)
-  val @(a2, k) = $B.to_arr(line)
-  val @(fz1, bv1) = $A.freeze<byte>(a1)
-  val @(fz2, bv2) = $A.freeze<byte>(a2)
-  val r = (if k > 0 then _found_from(bv1, bv2, n, k, 0) else true): bool
-  val () = $A.drop<byte>(fz1, bv1)
-  val () = $A.free<byte>($A.thaw<byte>(fz1))
-  val () = $A.drop<byte>(fz2, bv2)
-  val () = $A.free<byte>($A.thaw<byte>(fz2))
+(* whether the n bytes of hay hold the text s *)
+fn _has {l:agz}{n:nat | n <= $B.BUILDER_CAP}{sn:pos | sn <= 512}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n, s: string sn): bool = let
+  var line = $B.create()
+  val () = $B.bput(line, s)
+  val @(a, k) = $B.to_arr(line)
+  val @(fz, bv) = $A.freeze<byte>(a)
+  val r = (if k > 0 then _found_from(hay, bv, n, k, 0) else true): bool
+  val () = $A.drop<byte>(fz, bv)
+  val () = $A.free<byte>($A.thaw<byte>(fz))
 in r end
 
-(* whether the text holds the package-info plugin's line, at the capacitor-plugins commit of bridge's table (its plugin_source) *)
-fn _holds_package_info (text: $B.builder_v): bool = let
-  var line = $B.create()
-  val () = $B.bput(line, "    \"@bats-lang/capacitor-package-info\": \"github:bats-lang/capacitor-plugins#")
-  val () = $B.bput(line, "c54bbbad7e76a4d4093f43ef98cd952445228ac3&path:/packages/package-info\"")
-in _holds(text, line) end
+(* whether the n bytes hold the package-info plugin's line, at the capacitor-plugins commit of bridge's table (its plugin_source) *)
+fn _has_package_info {l:agz}{n:nat | n <= $B.BUILDER_CAP}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n): bool =
+  _has(hay, n, "    \"@bats-lang/capacitor-package-info\": \"github:bats-lang/capacitor-plugins#c54bbbad7e76a4d4093f43ef98cd952445228ac3&path:/packages/package-info\"")
 
-(* whether the text holds the google-authorize plugin's line, one of the eight both forms have *)
-fn _holds_google_authorize (text: $B.builder_v): bool = let
-  var line = $B.create()
-  val () = $B.bput(line, "    \"@bats-lang/capacitor-google-authorize\": \"github:bats-lang/capacitor-plugins#")
-  val () = $B.bput(line, "0c5fa45f7a38a8bbce1645c912e5a81a2e495735&path:/packages/google-authorize\"")
-in _holds(text, line) end
+(* whether the n bytes hold the lines of the eight plugins both forms install: SystemBars is Capacitor's Android runtime's, the others each a package of its own *)
+fn _has_the_eight {l:agz}{n:nat | n <= $B.BUILDER_CAP}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n): bool =
+  _has(hay, n, "    \"@capacitor/android\": \"^8.1.0\"")
+  && _has(hay, n, "    \"@capacitor/screen-orientation\": \"8.0.2\"")
+  && _has(hay, n, "    \"@capacitor-community/screen-brightness\": \"8.0.0\"")
+  && _has(hay, n, "    \"@capacitor/share\": \"8.0.3\"")
+  && _has(hay, n, "    \"@capacitor/filesystem\": \"8.1.5\"")
+  && _has(hay, n, "    \"@capacitor/browser\": \"8.0.5\"")
+  && _has(hay, n, "    \"@capacitor/app\": \"8.1.2\"")
+  && _has(hay, n, "    \"@bats-lang/capacitor-google-authorize\": \"github:bats-lang/capacitor-plugins#0c5fa45f7a38a8bbce1645c912e5a81a2e495735&path:/packages/google-authorize\"")
+
+(* what a form's package.json holds: 0 the package-info line, 1 the eight plugins' lines, 2 the eight and no package-info line *)
+fn _package_json_holds {w:nat | w <= 2} (text: $B.builder_v, what: int w): bool = let
+  val @(a, n) = $B.to_arr(text)
+  val @(fz, bv) = $A.freeze<byte>(a)
+  val r = (if what = 0 then _has_package_info(bv, n)
+           else if what = 1 then _has_the_eight(bv, n)
+           else _has_the_eight(bv, n) && not (_has_package_info(bv, n))): bool
+  val () = $A.drop<byte>(fz, bv)
+  val () = $A.free<byte>($A.thaw<byte>(fz))
+in r end
 
 (* the package.json the Android project gets installs the package-info plugin, pinned *)
 fn test_project_installs_package_info (): bool = let
   var made = $B.create()
   val () = build_capacitor_package_package_info(made)
-in _holds_package_info(made) end
+in _package_json_holds(made, 0) end
 
-(* and still the eight plugins it installed before *)
+(* and still the eight plugins it installed before, each at its pin *)
 fn test_project_keeps_the_eight (): bool = let
   var made = $B.create()
   val () = build_capacitor_package_package_info(made)
-in _holds_google_authorize(made) end
+in _package_json_holds(made, 1) end
 
 (* the old form keeps its eight plugins and has no package-info line *)
 fn test_old_form_without_package_info (): bool = let
-  var with_eight = $B.create()
-  val () = build_capacitor_package(with_eight)
-  val eight = _holds_google_authorize(with_eight)
-  var without = $B.create()
-  val () = build_capacitor_package(without)
-  val package_info = _holds_package_info(without)
-in eight && not (package_info) end
+  var made = $B.create()
+  val () = build_capacitor_package(made)
+in _package_json_holds(made, 2) end
 end
