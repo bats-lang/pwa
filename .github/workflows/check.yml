@@ -359,7 +359,7 @@ jobs:
         env:
           SKIP: ${{ steps.passed.outputs.skip }}
           RUN_URL: ${{ steps.passed.outputs.run-url }}
-        run: test "$SKIP" = true && test "$RUN_URL" = https://github.com/bats-lang/quire/actions/runs/40229598535
+        run: test "$SKIP $RUN_URL" = "true https://github.com/bats-lang/quire/actions/runs/40229598535"
 
       # a pull request whose head a workflow_dispatch run passed (pwa#416)
       - name: A pull request whose head a dispatch run passed
@@ -375,7 +375,7 @@ jobs:
         env:
           SKIP: ${{ steps.dispatched.outputs.skip }}
           RUN_URL: ${{ steps.dispatched.outputs.run-url }}
-        run: test "$SKIP" = true && test "$RUN_URL" = https://github.com/bats-lang/quire/actions/runs/50268757261
+        run: test "$SKIP $RUN_URL" = "true https://github.com/bats-lang/quire/actions/runs/50268757261"
 
       - name: The same answer asked by a nightly run
         id: nightly
