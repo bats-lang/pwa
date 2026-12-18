@@ -32,6 +32,7 @@ jobs:
         bats-lang/repository-prototype/.github/workflows/canonical-files-check.yml tools-ref
         bats-lang/repository-prototype/.github/workflows/canonical-files-recheck.yml tools-ref
       repin-command: |
-        sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins
+        sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins src/gradle_wrapper.bats
       repin-paths: |
         tools/android-sdk-pins
+        src/gradle_wrapper.bats

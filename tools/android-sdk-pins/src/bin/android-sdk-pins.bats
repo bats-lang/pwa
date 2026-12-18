@@ -1825,6 +1825,270 @@ in
     1, attempts, attempts, pause)
 end
 
+(* ============================================================
+   gradle-relock: the Gradle pin of src/gradle_wrapper.bats, moved by repository-prototype's repin
+   (bats-lang/pwa#351, keyword: gradle-wrapper). The tool spawns curl and repin, third-party and
+   built tools used as they are (pwa#386); repin decides, this writes the two literals back.
+   ============================================================ *)
+
+#define GRADLE_VERSION_OPEN "implement gradle_version () = \""
+#define GRADLE_SHA256_OPEN "implement gradle_sha256 () = \""
+
+(* The value of the variable appended to out, else the default *)
+fn _env_or {name_size:pos | name_size < 1048576}{default_size:nat}
+  (name: string name_size, default_value: string default_size, out: !$B.builder_v >> $B.builder_v): void = let
+  val given = _env(name, out)
+in if given then () else _bput(out, default_value) end
+
+(* Seconds since the epoch, as GRADLE_NOW has them, else as `date` says *)
+fn _now_argument (): $P.arg_entry = let
+  var out : $B.builder_v = $B.create()
+  val given = _env("GRADLE_NOW", out)
+  val () = (if given then ()
+    else let val _ = _run("date", _arguments2(_argument_of("-u"), _argument_of("+%s")), out) in () end)
+in _argument(out) end
+
+(* The built repin: REPIN, else the one under BATS_REPOSITORY (relock-pins.yml builds it) *)
+fn _repin_program (): $P.arg_entry = let
+  var out : $B.builder_v = $B.create()
+  val given = _env("REPIN", out)
+  val () = (if given then ()
+    else let
+      val _ = _env("BATS_REPOSITORY", out)
+    in _bput(out, "/tools/repin/dist/debug/repin") end)
+in _argument(out) end
+
+(* curl writes the url's body to the work file `name` *)
+fn _gradle_fetch {work_loc:agz}{work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}{name_size:nat}
+  (work_borrow: !$A.borrow(byte, work_loc, 4096), work_start: int work_start, work_stop: int work_stop,
+   url: $P.arg_entry, name: string name_size): int =
+  _exec("curl", $L.list_vt_cons(_argument_of("-fsSL"), $L.list_vt_cons(_argument_of("--retry"),
+    $L.list_vt_cons(_argument_of("3"), $L.list_vt_cons(_argument_of("--retry-delay"),
+    $L.list_vt_cons(_argument_of("5"), $L.list_vt_cons(_argument_of("-o"),
+    $L.list_vt_cons(_argument(_feed_path(work_borrow, work_start, work_stop, name)),
+    $L.list_vt_cons(url, $L.list_vt_nil())))))))),
+    $P.inherit(), $P.inherit())
+
+(* repin gradle on the work files with the checksum file given, its records (its stdout) in the
+   work file `records`: its status, ~1 when it could not be run *)
+fn _gradle_repin {work_loc:agz}{work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}{checksum_size:nat}
+  (work_borrow: !$A.borrow(byte, work_loc, 4096), work_start: int work_start, work_stop: int work_stop,
+   checksum_file: string checksum_size): int = let
+  val records_path = _feed_path(work_borrow, work_start, work_stop, "records")
+  val () = _put(records_path, 0)
+in
+  case+ _open_log(records_path, $F.CreateOrTruncate()) of
+  | ~$R.err(_) => ~1
+  | ~$R.ok(records_fd) => let
+      val arguments = $L.list_vt_cons(_repin_program(), $L.list_vt_cons(_argument_of("gradle"),
+        $L.list_vt_cons(_argument(_feed_path(work_borrow, work_start, work_stop, "gradle-wrapper.properties")),
+        $L.list_vt_cons(_argument(_feed_path(work_borrow, work_start, work_stop, "versions.json")),
+        $L.list_vt_cons(_argument(_feed_path(work_borrow, work_start, work_stop, checksum_file)),
+        $L.list_vt_cons(_now_argument(),
+        $L.list_vt_cons(_argument(_feed_path(work_borrow, work_start, work_stop, "updates")),
+        $L.list_vt_nil()))))))): $L.listv($P.arg_entry)
+    in _exec("env", arguments, $P.inherit_fd(records_fd), $P.inherit()) end
+end
+
+(* The work file `records` to stdout *)
+fn _gradle_records {work_loc:agz}{work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}
+  (work_borrow: !$A.borrow(byte, work_loc, 4096), work_start: int work_start, work_stop: int work_stop): int =
+  _exec("cat", $L.list_vt_cons(_argument(_feed_path(work_borrow, work_start, work_stop, "records")), $L.list_vt_nil()),
+    $P.inherit(), $P.inherit())
+
+(* The work file `updates` into buffer: its size, 0 when it is absent, unreadable or empty *)
+fn _gradle_updates {work_loc:agz}{work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}{l:agz}
+  (work_borrow: !$A.borrow(byte, work_loc, 4096), work_start: int work_start, work_stop: int work_stop,
+   buffer: !$A.arr(byte, l, 4096)): [count:nat | count <= 4095] int count = let
+  val count = _read_file(_feed_path(work_borrow, work_start, work_stop, "updates"), buffer, 4096)
+in if count < 0 then 0 else count end
+
+(* Whether the source holds the line literal + text[start, stop) + a quote, as a whole line *)
+fn _gradle_has_line {source_loc:agz}{source_start:nat}{source_stop:int | source_start <= source_stop; source_stop <= 4096}
+  {text_loc:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}{literal_size:nat}
+  (arguments_borrow: !$A.borrow(byte, source_loc, 4096), source_start: int source_start, source_stop: int source_stop,
+   literal: string literal_size, text: !$A.borrow(byte, text_loc, 4096), start: int start, stop: int stop): bool = let
+  var line : $B.builder_v = $B.create()
+  val () = _bput(line, literal)
+  val () = _put_range(text, start, stop, 4096, line)
+  val () = _put(line, 34)
+in
+  _exec("grep", $L.list_vt_cons(_argument_of("-Fxq"), $L.list_vt_cons(_argument(line),
+    $L.list_vt_cons(_argument_bytes(arguments_borrow, source_start, source_stop), $L.list_vt_nil()))),
+    $P.dev_null(), $P.dev_null()) = 0
+end
+
+(* The source rewritten with the version updates[0, version_size) and the checksum
+   updates[checksum_start, checksum_stop), and read back as lines *)
+fn _gradle_write {source_loc:agz}{source_start:nat}{source_stop:int | source_start <= source_stop; source_stop <= 4096}
+  {old_loc:agz}{old_size:pos | old_size <= 65535}
+  {version_start:nat}{version_stop:int | version_start <= version_stop; version_stop <= old_size}
+  {checksum_start:int | version_stop <= checksum_start; checksum_start <= old_size}
+  {checksum_stop:int | checksum_start <= checksum_stop; checksum_stop <= old_size}
+  {updates_loc:agz}{version_size:nat | version_size <= 4096}
+  {new_start:nat}{new_stop:int | new_start <= new_stop; new_stop <= 4096}
+  (arguments_borrow: !$A.borrow(byte, source_loc, 4096), source_start: int source_start, source_stop: int source_stop,
+   old: !$A.borrow(byte, old_loc, 65536), old_size: int old_size,
+   version_start: int version_start, version_stop: int version_stop,
+   checksum_start: int checksum_start, checksum_stop: int checksum_stop,
+   updates: !$A.borrow(byte, updates_loc, 4096), version_size: int version_size,
+   new_start: int new_start, new_stop: int new_stop): bool = let
+  var out : $B.builder_v = $B.create()
+  val () = _put_range(old, 0, version_start, 65536, out)
+  val () = _put_range(updates, 0, version_size, 4096, out)
+  val () = _put_range(old, version_stop, checksum_start, 65536, out)
+  val () = _put_range(updates, new_start, new_stop, 4096, out)
+  val () = _put_range(old, checksum_stop, old_size, 65536, out)
+  var path : $B.builder_v = $B.create()
+  val () = _put_range(arguments_borrow, source_start, source_stop, 4096, path)
+in
+  if ~_write_file(path, out) then false
+  else _gradle_has_line(arguments_borrow, source_start, source_stop, GRADLE_VERSION_OPEN, updates, 0, version_size)
+    && _gradle_has_line(arguments_borrow, source_start, source_stop, GRADLE_SHA256_OPEN, updates, new_start, new_stop)
+end
+
+(* repin has named a target (the first line of `first`, [0, first_stop)): its published checksum is
+   fetched, repin runs again with it, and the source is rewritten with what it names; 0 done, 1 not *)
+fn _gradle_move {source_loc:agz}{source_start:nat}{source_stop:int | source_start <= source_stop; source_stop <= 4096}
+  {work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}
+  {old_loc:agz}{old_size:pos | old_size <= 65535}
+  {version_start:nat}{version_stop:int | version_start <= version_stop; version_stop <= old_size}
+  {checksum_start:int | version_stop <= checksum_start; checksum_start <= old_size}
+  {checksum_stop:int | checksum_start <= checksum_stop; checksum_stop <= old_size}
+  {first_loc:agz}{first_stop:nat | first_stop <= 4096}
+  (arguments_borrow: !$A.borrow(byte, source_loc, 4096), source_start: int source_start, source_stop: int source_stop,
+   work_start: int work_start, work_stop: int work_stop,
+   old: !$A.borrow(byte, old_loc, 65536), old_size: int old_size,
+   version_start: int version_start, version_stop: int version_stop,
+   checksum_start: int checksum_start, checksum_stop: int checksum_stop,
+   first: !$A.borrow(byte, first_loc, 4096), first_stop: int first_stop): int = let
+  var url : $B.builder_v = $B.create()
+  val () = _env_or("GRADLE_DISTRIBUTIONS_URL", "https://services.gradle.org/distributions", url)
+  val () = _bput(url, "/gradle-")
+  val () = _put_range(first, 0, first_stop, 4096, url)
+  val () = _bput(url, "-bin.zip.sha256")
+  val fetched = _gradle_fetch(arguments_borrow, work_start, work_stop, _argument(url), "target.sha256")
+in
+  if fetched <> 0 then let
+    val () = _say_text("android-sdk-pins: gradle-relock: the published checksum of the target cannot be fetched\n")
+  in 1 end
+  else if _gradle_repin(arguments_borrow, work_start, work_stop, "target.sha256") <> 0 then let
+    val () = _say_text("android-sdk-pins: gradle-relock: repin gradle refused the target's checksum\n")
+  in 1 end
+  else let
+    val buffer = $A.alloc<byte>(4096)
+    val count = _gradle_updates(arguments_borrow, work_start, work_stop, buffer)
+    val @(frozen, view) = $A.freeze<byte>(buffer)
+    val first_end = _find_byte(view, count, 0, 10)
+    val status = (if count <= 0 then 1
+      else if first_end >= count then 1
+      else if first_end <= 0 then 1
+      else if first_end > 32 then 1
+      else let
+        val second_end = _find_byte(view, count, first_end + 1, 10)
+      in
+        if second_end >= count then 1
+        else if second_end - (first_end + 1) <> 64 then 1
+        else if ~_gradle_write(arguments_borrow, source_start, source_stop, old, old_size,
+          version_start, version_stop, checksum_start, checksum_stop, view, first_end, first_end + 1, second_end) then 1
+        else 0
+      end): int
+    val () = $A.drop<byte>(frozen, view)
+    val () = $A.free<byte>($A.thaw<byte>(frozen))
+  in
+    if status <> 0 then let
+      val () = _say_text("android-sdk-pins: gradle-relock: the source cannot be rewritten with what repin named\n")
+    in 1 end
+    else let
+      val _ = _gradle_records(arguments_borrow, work_start, work_stop)
+    in 0 end
+  end
+end
+
+(* The pin of the source in old[0, old_size) moved by repin: 0 done (a move or none, the records on
+   stdout), 1 not done (said on stderr) *)
+fn _gradle_with {source_loc:agz}{source_start:nat}{source_stop:int | source_start <= source_stop; source_stop <= 4096}
+  {work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}
+  {old_loc:agz}{old_size:pos | old_size <= 65535}
+  (arguments_borrow: !$A.borrow(byte, source_loc, 4096), source_start: int source_start, source_stop: int source_stop,
+   work_start: int work_start, work_stop: int work_stop,
+   old: !$A.borrow(byte, old_loc, 65536), old_size: int old_size): int = let
+  val version_open = _find(old, old_size, 0, GRADLE_VERSION_OPEN)
+  val version_start = _after(version_open, _length(GRADLE_VERSION_OPEN), old_size)
+  val version_stop = _find_byte(old, old_size, version_start, 34)
+  val checksum_open = _find(old, old_size, version_stop, GRADLE_SHA256_OPEN)
+  val checksum_start = _after(checksum_open, _length(GRADLE_SHA256_OPEN), old_size)
+  val checksum_stop = _find_byte(old, old_size, checksum_start, 34)
+  val once = (_find(old, old_size, version_start, GRADLE_VERSION_OPEN) >= old_size
+    && _find(old, old_size, checksum_start, GRADLE_SHA256_OPEN) >= old_size
+    && _find(old, old_size, 0, GRADLE_SHA256_OPEN) = checksum_open): bool
+  val at_line_start = (if version_open <= 0 then true
+    else byte2int0($A.read<byte>(old, version_open - 1)) = 10): bool
+  val shaped = (version_open < old_size && version_stop < old_size && version_stop > version_start
+    && version_stop - version_start <= 32 && checksum_open < old_size && checksum_stop < old_size
+    && checksum_stop - checksum_start = 64): bool
+in
+  if ~(once && at_line_start && shaped) then let
+    val () = _say_text("android-sdk-pins: gradle-relock: the source has not exactly one gradle_version and one gradle_sha256 literal, in that order, each a line of its own\n")
+  in 1 end
+  else let
+    var properties : $B.builder_v = $B.create()
+    val () = _bput(properties, "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\ndistributionSha256Sum=")
+    val () = _put_range(old, checksum_start, checksum_stop, 65536, properties)
+    val () = _bput(properties, "\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-")
+    val () = _put_range(old, version_start, version_stop, 65536, properties)
+    val () = _bput(properties, "-bin.zip\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n")
+    val properties_written = _write_file(_feed_path(arguments_borrow, work_start, work_stop, "gradle-wrapper.properties"), properties)
+    var placeholder : $B.builder_v = $B.create()
+    val () = _bput(placeholder, "0000000000000000000000000000000000000000000000000000000000000000\n")
+    val placeholder_written = _write_file(_feed_path(arguments_borrow, work_start, work_stop, "placeholder"), placeholder)
+    var versions_url : $B.builder_v = $B.create()
+    val () = _env_or("GRADLE_VERSIONS_URL", "https://services.gradle.org/versions/all", versions_url)
+    val fetched = _gradle_fetch(arguments_borrow, work_start, work_stop, _argument(versions_url), "versions.json")
+  in
+    if ~(properties_written && placeholder_written) then let
+      val () = _say_text("android-sdk-pins: gradle-relock: the work directory cannot be written\n")
+    in 1 end
+    else if fetched <> 0 then let
+      val () = _say_text("android-sdk-pins: gradle-relock: Gradle's versions feed cannot be fetched\n")
+    in 1 end
+    else if _gradle_repin(arguments_borrow, work_start, work_stop, "placeholder") <> 0 then let
+      val () = _say_text("android-sdk-pins: gradle-relock: repin gradle failed\n")
+    in 1 end
+    else let
+      val buffer = $A.alloc<byte>(4096)
+      val count = _gradle_updates(arguments_borrow, work_start, work_stop, buffer)
+      val @(frozen, view) = $A.freeze<byte>(buffer)
+      val first_stop = _find_byte(view, count, 0, 10)
+      val status = (if count <= 0 then _gradle_records(arguments_borrow, work_start, work_stop)
+        else if first_stop <= 0 || first_stop > 32 then 1
+        else _gradle_move(arguments_borrow, source_start, source_stop, work_start, work_stop,
+          old, old_size, version_start, version_stop, checksum_start, checksum_stop, view, first_stop)): int
+      val () = $A.drop<byte>(frozen, view)
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in (if status = 0 then 0 else 1) end
+  end
+end
+
+(* gradle-relock SOURCE WORK: the pin of the source file moved when repin says so, WORK a directory
+   for the files of the run. Exit 0 done (the move records on stdout), 1 not done *)
+fn _gradle_relock {arguments_loc:agz}{source_start:nat}{source_stop:int | source_start <= source_stop; source_stop <= 4096}
+  {work_start:nat}{work_stop:int | work_start <= work_stop; work_stop <= 4096}
+  (arguments_borrow: !$A.borrow(byte, arguments_loc, 4096), source_start: int source_start, source_stop: int source_stop,
+   work_start: int work_start, work_stop: int work_stop): int = let
+  val old = $A.alloc<byte>(65536)
+  var path : $B.builder_v = $B.create()
+  val () = _put_range(arguments_borrow, source_start, source_stop, 4096, path)
+  val count = _read_file(path, old, 65536)
+  val @(frozen_old, old_borrow) = $A.freeze<byte>(old)
+  val status = (if count <= 0 then let
+      val () = _say_text("android-sdk-pins: gradle-relock: the source cannot be read or is over 65535 bytes\n")
+    in 1 end
+    else _gradle_with(arguments_borrow, source_start, source_stop, work_start, work_stop, old_borrow, count)): int
+  val () = $A.drop<byte>(frozen_old, old_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_old))
+in status end
+
 fn _status (code: int): void =
   if code <> 0 then exit_void(code) else ()
 
@@ -1844,6 +2108,8 @@ implement main0 () = let
     && _is(arguments_borrow, command_start, command_stop, "build-again", 4096)): bool
   val is_repin = (arguments_size < 4095
     && _is(arguments_borrow, command_start, command_stop, "repin", 4096)): bool
+  val is_gradle = (arguments_size < 4095
+    && _is(arguments_borrow, command_start, command_stop, "gradle-relock", 4096)): bool
   val is_decide = (arguments_size < 4095
     && _is(arguments_borrow, command_start, command_stop, "decide", 4096)): bool
   val status = (if arguments_size < 4095 && _is_key(arguments_borrow, arguments_size) then _key()
@@ -1860,6 +2126,12 @@ implement main0 () = let
        else let
          val () = _say_text("usage: android-sdk-pins build-again LOG PROGRAM [ARGUMENT] (GRADLE_PROJECT is set)\n")
        in 2 end)
+    else if is_gradle then
+      (if feed_stop > feed_start && program_stop > program_start && argument_start >= arguments_size
+       then _gradle_relock(arguments_borrow, feed_start, feed_stop, program_start, program_stop)
+       else let
+         val () = _say_text("usage: android-sdk-pins gradle-relock SOURCE WORK\n")
+       in 2 end)
     else if is_repin then
       (if feed_stop > feed_start && extra_start >= arguments_size
        then _repin(arguments_borrow, feed_start, feed_stop)
@@ -1868,7 +2140,7 @@ implement main0 () = let
        in 2 end)
     else if ~usable then let
       val () = _say_text(
-        "usage: android-sdk-pins install <sdk-root> | repin <feed-directory> | key | decide <marker> | build-again <log> <program> [<argument>]\n")
+        "usage: android-sdk-pins install <sdk-root> | repin <feed-directory> | gradle-relock <source> <work-directory> | key | decide <marker> | build-again <log> <program> [<argument>]\n")
     in 2 end
     else let
       val pins = $A.alloc<byte>(65536)
