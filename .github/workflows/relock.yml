@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   relock:
-    uses: bats-lang/repository-prototype/.github/workflows/relock-pins.yml@5d2a5e52b0e01476ecfb8041a8c4ca6c01a1fcb4 # repository-prototype main 5d2a5e5
+    uses: bats-lang/repository-prototype/.github/workflows/relock-pins.yml@38f3afa8afcd9014cd0d5b30972f90bfe08d3f72 # repository-prototype main 38f3afa
     secrets: inherit
     with:
       npm-ignore: |
@@ -25,8 +25,12 @@ jobs:
         bats-lang/repository-prototype/.github/workflows/publish.yml
         bats-lang/repository-prototype/.github/workflows/relock-pins.yml
         bats-lang/repository-prototype/.github/workflows/text-lint-check.yml
+        bats-lang/repository-prototype/.github/workflows/canonical-files-check.yml
+        bats-lang/repository-prototype/.github/workflows/canonical-files-recheck.yml
       pin-copies: |
         bats-lang/repository-prototype/.github/workflows/text-lint-check.yml tools-ref
+        bats-lang/repository-prototype/.github/workflows/canonical-files-check.yml tools-ref
+        bats-lang/repository-prototype/.github/workflows/canonical-files-recheck.yml tools-ref
       repin-command: |
         sh tools/android-sdk-pins/relock.sh tools/android-sdk-pins src/gradle_wrapper.bats
       repin-paths: |
