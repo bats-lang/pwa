@@ -1,0 +1,8 @@
+name: b
+on: push
+jobs:
+  step-limit-only:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: true
+        timeout-minutes: 5
