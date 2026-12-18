@@ -18,6 +18,7 @@
 staload TR = "./test_run.sats"
 staload SP = "./static_pages.sats"
 staload PV = "./public_values.sats"
+staload EW = "./e2e_waits.sats"
 staload GW = "./gradle_wrapper.sats"
 
 (* ============================================================
@@ -50,8 +51,13 @@ staload GW = "./gradle_wrapper.sats"
    platform and CLI, and the plugins bridge's atoms use, from bridge's
    table of them (bridge#119), so the app has every plugin an atom may
    call and pwa names none itself *)
+(* deprecated (plugin-overlap): the Android project gets build_capacitor_package_package_info, with bridge's package-info plugin (pwa#413); this keeps its type and its eight plugins, removed by bats-lang/pwa#415 *)
 #pub fn build_capacitor_package {n:nat | n + 900 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 900] $B.builder(m)): void
+
+(* build_capacitor_package with bridge's package-info plugin too, a larger bound: what the Android project gets (keyword: plugin-overlap, pwa#413) *)
+#pub fn build_capacitor_package_package_info {n:nat | n + 940 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 940] $B.builder(m)): void
 
 (* Gradle appended to android/app/build.gradle: the release build is
    signed with android/app/release.jks when it is there, with the
@@ -456,20 +462,36 @@ implement build_capacitor_config (b, app_name, app_id, web_dir) = let
   val () = $B.bput(b, "}\n")
 in end
 
-implement build_capacitor_package (b) = let
+(* package.json up to the plugins' dependencies, shared by the two forms (keyword: plugin-overlap) *)
+fn _capacitor_package_head {n:nat | n + 137 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> $B.builder(n + 137)): void = let
   val () = $B.bput(b, "{\n")
   val () = $B.bput(b, "  \"name\": \"android-shell\",\n")
   val () = $B.bput(b, "  \"private\": true,\n")
   val () = $B.bput(b, "  \"dependencies\": {\n")
   val () = $B.bput(b, "    \"@capacitor/android\": \"^8.1.0\",\n")
   val () = $B.bput(b, "    \"@capacitor/core\": \"^8.1.0\",\n")
-  val () = $BR.produce_plugin_dependencies(b, "    ")
+in end
+
+(* package.json after the plugins' dependencies, shared by the two forms (keyword: plugin-overlap) *)
+fn _capacitor_package_tail {n:nat | n + 66 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> $B.builder(n + 66)): void = let
   val () = $B.bput(b, "\n  },\n")
   val () = $B.bput(b, "  \"devDependencies\": {\n")
   val () = $B.bput(b, "    \"@capacitor/cli\": \"^8.1.0\"\n")
   val () = $B.bput(b, "  }\n")
   val () = $B.bput(b, "}\n")
 in end
+
+implement build_capacitor_package (b) = let
+  val () = _capacitor_package_head(b)
+  val () = $BR.produce_plugin_dependencies(b, "    ")
+in _capacitor_package_tail(b) end
+
+implement build_capacitor_package_package_info (b) = let
+  val () = _capacitor_package_head(b)
+  val () = $BR.produce_plugin_dependencies_package_info(b, "    ")
+in _capacitor_package_tail(b) end
 
 implement build_android_gradle (b) = let
   val () = $B.bput(b, "\n// Appended by the pwa package's build-android.sh\n")
@@ -1804,7 +1826,7 @@ fn _android_project_files {na:nat | na < 256}{ni:nat | ni < 256}{nw:nat | nw < 2
   val () = build_capacitor_config(cap_b, app_name, app_id, web_dir)
   val () = _write_to(project_dir, "capacitor.config.json", cap_b)
   var pkg_b = $B.create()
-  val () = build_capacitor_package(pkg_b)
+  val () = build_capacitor_package_package_info(pkg_b)
   val () = _write_to(project_dir, "package.json", pkg_b)
   var gr_b = $B.create()
   val () = build_android_gradle(gr_b)
@@ -1900,6 +1922,26 @@ implement pages_wanted () = $SP.pages_wanted ()
 implement pages_run () = $SP.pages_run ()
 
 (* ============================================================
+   gen-pwa e2e-waits (bats-lang/pwa#361, keyword: e2e waits)
+   ============================================================ *)
+
+(* Whether the program's first argument is "e2e-waits": an app's generator
+   then reads the specs of its e2e/ for a wait by time instead of generating.
+   Build tooling for the app's CI: nothing of it is part of what pwa
+   generates or of what the app runs. *)
+#pub fn e2e_waits_wanted (): bool
+
+(* gen-pwa e2e-waits [ROOT]: the findings of ROOT/e2e (waitForTimeout, a
+   setTimeout sleep, setCPUThrottlingRate, a wait limit past the test's
+   budget) said on standard output, one for each line, with its file and
+   line; 0 when there are none, 1 when there are (src/e2e_waits.bats) *)
+#pub fn e2e_waits_run (): int
+
+implement e2e_waits_wanted () = $EW.e2e_waits_wanted ()
+
+implement e2e_waits_run () = $EW.e2e_waits_run ()
+
+(* ============================================================
    gen-pwa values (bats-lang/pwa#244, keyword: public-values)
    ============================================================ *)
 
@@ -1918,3 +1960,85 @@ implement pages_run () = $SP.pages_run ()
 implement values_wanted () = $PV.values_wanted ()
 
 implement values_run () = $PV.values_run ()
+
+(* ============================================================
+   Tests (bats test): the Android project's package.json installs the
+   package-info plugin at the commit bridge's table pins (pwa#413,
+   keyword: plugin-overlap), and the old form keeps its eight plugins
+   ============================================================ *)
+
+$UNITTEST.run begin
+(* whether the k bytes of needle are the bytes of hay from i *)
+fun _same_at {l1,l2:agz}{k:nat | k <= $B.BUILDER_CAP}{i:nat | i + k <= $B.BUILDER_CAP}{j:nat | j <= k} .<k - j>.
+  (hay: !$A.borrow(byte, l1, $B.BUILDER_CAP), needle: !$A.borrow(byte, l2, $B.BUILDER_CAP),
+   i: int i, k: int k, j: int j): bool =
+  if j >= k then true
+  else if byte2int0($A.read<byte>(hay, i + j)) = byte2int0($A.read<byte>(needle, j)) then _same_at(hay, needle, i, k, j + 1)
+  else false
+
+(* whether the k bytes of needle are in the n bytes of hay, at i or later *)
+fun _found_from {l1,l2:agz}{n:nat | n <= $B.BUILDER_CAP}{k:pos | k <= $B.BUILDER_CAP}{i:nat | i <= n} .<n - i>.
+  (hay: !$A.borrow(byte, l1, $B.BUILDER_CAP), needle: !$A.borrow(byte, l2, $B.BUILDER_CAP),
+   n: int n, k: int k, i: int i): bool =
+  if i + k > n then false
+  else if _same_at(hay, needle, i, k, 0) then true
+  else _found_from(hay, needle, n, k, i + 1)
+
+(* whether the n bytes of hay hold the text s *)
+fn _has {l:agz}{n:nat | n <= $B.BUILDER_CAP}{sn:pos | sn <= 512}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n, s: string sn): bool = let
+  var line = $B.create()
+  val () = $B.bput(line, s)
+  val @(a, k) = $B.to_arr(line)
+  val @(fz, bv) = $A.freeze<byte>(a)
+  val r = (if k > 0 then _found_from(hay, bv, n, k, 0) else true): bool
+  val () = $A.drop<byte>(fz, bv)
+  val () = $A.free<byte>($A.thaw<byte>(fz))
+in r end
+
+(* whether the n bytes hold the package-info plugin's line, at the capacitor-plugins commit of bridge's table (its plugin_source) *)
+fn _has_package_info {l:agz}{n:nat | n <= $B.BUILDER_CAP}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n): bool =
+  _has(hay, n, "    \"@bats-lang/capacitor-package-info\": \"github:bats-lang/capacitor-plugins#c54bbbad7e76a4d4093f43ef98cd952445228ac3&path:/packages/package-info\"")
+
+(* whether the n bytes hold the lines of the eight plugins both forms install: SystemBars is Capacitor's Android runtime's, the others each a package of its own *)
+fn _has_the_eight {l:agz}{n:nat | n <= $B.BUILDER_CAP}
+  (hay: !$A.borrow(byte, l, $B.BUILDER_CAP), n: int n): bool =
+  _has(hay, n, "    \"@capacitor/android\": \"^8.1.0\"")
+  && _has(hay, n, "    \"@capacitor/screen-orientation\": \"8.0.2\"")
+  && _has(hay, n, "    \"@capacitor-community/screen-brightness\": \"8.0.0\"")
+  && _has(hay, n, "    \"@capacitor/share\": \"8.0.3\"")
+  && _has(hay, n, "    \"@capacitor/filesystem\": \"8.1.5\"")
+  && _has(hay, n, "    \"@capacitor/browser\": \"8.0.5\"")
+  && _has(hay, n, "    \"@capacitor/app\": \"8.1.2\"")
+  && _has(hay, n, "    \"@bats-lang/capacitor-google-authorize\": \"github:bats-lang/capacitor-plugins#0c5fa45f7a38a8bbce1645c912e5a81a2e495735&path:/packages/google-authorize\"")
+
+(* what a form's package.json holds: 0 the package-info line, 1 the eight plugins' lines, 2 the eight and no package-info line *)
+fn _package_json_holds {w:nat | w <= 2} (text: $B.builder_v, what: int w): bool = let
+  val @(a, n) = $B.to_arr(text)
+  val @(fz, bv) = $A.freeze<byte>(a)
+  val r = (if what = 0 then _has_package_info(bv, n)
+           else if what = 1 then _has_the_eight(bv, n)
+           else _has_the_eight(bv, n) && not (_has_package_info(bv, n))): bool
+  val () = $A.drop<byte>(fz, bv)
+  val () = $A.free<byte>($A.thaw<byte>(fz))
+in r end
+
+(* the package.json the Android project gets installs the package-info plugin, pinned *)
+fn test_project_installs_package_info (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package_package_info(made)
+in _package_json_holds(made, 0) end
+
+(* and still the eight plugins it installed before, each at its pin *)
+fn test_project_keeps_the_eight (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package_package_info(made)
+in _package_json_holds(made, 1) end
+
+(* the old form keeps its eight plugins and has no package-info line *)
+fn test_old_form_without_package_info (): bool = let
+  var made = $B.create()
+  val () = build_capacitor_package(made)
+in _package_json_holds(made, 2) end
+end
