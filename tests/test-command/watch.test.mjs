@@ -29,6 +29,13 @@ if (process.env.NO_CORE_NEEDED) { console.log('ran unchanged'); process.exit(0);
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const mode = process.env.MODE;
+// keyword: the stand-in's clock (pwa#419): every timer and Date of this process, the watch's too, is node:test's mock. It moves
+// 50 ms at a time, and what a move sets off gets a whole turn of the event loop before the next, so no speed of the machine
+// changes an order. In MODE held it stands still: the test holds that step open
+const { mock } = require('node:test');
+mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+const turn = () => { mock.timers.tick(50); setImmediate(() => setImmediate(turn)); };
+if (mode !== 'held') setImmediate(turn);
 const counts = { sessions: 0, enable: 0 };
 const scene = { paused: false, resumes: 0 };
 // pwa#377: each Debugger method the watch sent, with the ms since the driver started
@@ -38,14 +45,40 @@ const begun = Date.now(); const debuggerSent = [];
 const order = []; let release; const gate = new Promise((resolve) => { release = resolve; });
 if (mode === 'held') process.stdin.once('data', () => release());
 const answered = gate.then(() => { order.push('Debugger.enable answered'); return {}; });
+// quire#1532: what Playwright's session sends of an Input command, on the prototype every session of a browser has; an answer
+// is one the page gives, and in MODE input-in-flight it gives none; a paused page drops the command and answers it. MODE no-wire: a Playwright whose session cannot be reached
+// Target.getTargetInfo is the browser's own answer, given whatever the page does
+class Wire {
+  constructor(target, opener, canAccessOpener) { this.target = target; this.opener = opener; this.canAccessOpener = Boolean(canAccessOpener); }
+  async send(method) {
+    if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: this.target, canAccessOpener: this.canAccessOpener, ...(this.opener ? { openerId: this.opener } : {}) } };
+    if (this.target !== 'page') { order.push(method + ' sent to the ' + this.target); return mode === 'other-in-flight' ? new Promise(() => {}) : {}; }
+    order.push(method + (scene.paused ? ' dropped by the paused page' : ' sent')); return mode === 'input-in-flight' ? new Promise(() => {}) : {};
+  }
+}
+const wire = new Wire('page'), otherWire = new Wire('other page'), popupWire = new Wire('popup', 'page', mode !== 'noopener');
+const stuck = ['two-pages', 'noopener'].includes(mode);
+const press = () => { order.push('a key pressed'); wire.send('Input.dispatchKeyEvent', {}); };
 const session = Object.assign(new EventEmitter(), {
+  ...(mode === 'no-wire' ? {} : { _connection: { toImpl: () => ({ _session: new Wire('page') }) } }),
   send: async (method) => {
     if (method.startsWith('Debugger.')) debuggerSent.push({ method, ms: Date.now() - begun });
     // a page busy in one long task does not answer Debugger.enable (measured on bats-lang/pwa#377)
+    // MODE withdrawn: the first pause is not taken and the second is; MODE withdrawn-silent: the second enable is not answered
+    if (method === 'Debugger.enable' && mode === 'withdrawn-silent' && counts.enable) return new Promise(() => {});
+    if (method === 'Debugger.pause' && mode === 'withdrawn' && counts.enable > 1) setImmediate(() => session.emit('Debugger.paused', { reason: 'other', callFrames: [{ functionName: 'later', url: 'http://x/a.js', location: { scriptId: '1', lineNumber: 3, columnNumber: 4 } }] }));
+    // MODE two-pages, and noopener, whose popup has an opener it cannot script: the page does not answer Debugger.disable until the keys to it, to its popup and to the other page
+    // were pressed and everything that does not wait for it has gone
+    if (method === 'Debugger.disable' && stuck) return new Promise((resolve) => {
+      for (const to of [wire, popupWire, otherWire]) to.send('Input.dispatchKeyEvent', {});
+      setImmediate(() => { order.push(method + ' answered'); resolve({}); });
+    });
     if (method === 'Debugger.enable' && mode === 'enable-unanswered') return new Promise(() => {});
     if (method === 'Debugger.enable' && mode === 'held') { counts.enable += 1; order.push('Debugger.enable sent'); console.log('enable sent'); return answered; }
     if (method === 'Debugger.enable') counts.enable += 1;
-    if (method === 'Debugger.pause' && mode === 'frames') setImmediate(() => session.emit('Debugger.paused', { reason: 'other', callFrames: [{ functionName: 'loop', url: 'http://x/a.js', location: { scriptId: '1', lineNumber: 3, columnNumber: 4 } }] }));
+    if (method === 'Debugger.pause' && mode.startsWith('input-')) { order.push('Debugger.pause sent'); if (mode === 'input-in-pause') setImmediate(() => { scene.paused = true; press(); }); else press(); }
+    if (['Debugger.resume', 'Debugger.disable'].includes(method) && mode.startsWith('input-')) return new Promise((resolve) => { setImmediate(() => { scene.paused = false; order.push(method + ' answered'); resolve({}); }); });
+    if (method === 'Debugger.pause' && ['frames', 'input-in-pause', 'other-in-flight'].includes(mode)) setImmediate(() => session.emit('Debugger.paused', { reason: 'other', callFrames: [{ functionName: 'loop', url: 'http://x/a.js', location: { scriptId: '1', lineNumber: 3, columnNumber: 4 } }] }));
     // a page that runs no script while the pause is waited for (3 s) and the profile is taken (2 s), and
     // runs script 4 s after the pause was asked for: the pause fires then, in the profile's window
     if (method === 'Debugger.pause' && mode === 'late-script') setTimeout(() => { scene.paused = true; session.emit('Debugger.paused', { reason: 'other', callFrames: [] }); }, 4000);
@@ -92,7 +125,10 @@ globalThis.__browser = browser;
     console.log('counts ' + JSON.stringify(counts));
     process.exit(0);
   }
-  if (process.env.OPEN === '1') { await (await launched.newContext()).newPage(); await page.goto('http://x/'); }
+  if (process.env.OPEN === '1') { await (await launched.newContext()).newPage(); await page.goto('http://x/'); if (mode === 'input-in-flight') press();
+    if (mode === 'other-in-flight') otherWire.send('Input.dispatchKeyEvent', {});
+    // the popup is a page of its own, which the watch sees as it is made
+    if (stuck) { const popup = Object.assign(new EventEmitter(), page, { evaluate: () => Promise.resolve(1), context: () => ({ newCDPSession: async () => Object.assign(new EventEmitter(), { _connection: { toImpl: () => ({ _session: popupWire }) }, send: async () => ({}) }) }) }); opened.emit('page', popup); } }
   if (mode === 'held') { await answered; console.log('order ' + JSON.stringify(order)); process.exit(0); }
   if (early) {
     // a page is created and writes at once, before any scan could have seen it
@@ -105,13 +141,14 @@ globalThis.__browser = browser;
   const end = Date.now() + Number(process.env.WAIT_MS);
   while (Date.now() < end) {
     let found = false;
-    try { found = fs.readdirSync(dir).length > 0; } catch (e) { /* not made yet */ }
+    try { found = fs.readdirSync(dir).length >= Number(process.env.FILES || 1); } catch (e) { /* not made yet */ }
     if (found) break;
     await new Promise((r) => setTimeout(r, 200));
   }
   await new Promise((r) => setTimeout(r, 300));
   if (mode === 'late-script') console.log('answers ' + page.probe() + ' resumes ' + scene.resumes);
   console.log('debugger sent ' + JSON.stringify(debuggerSent));
+  console.log('order ' + JSON.stringify(order));
   process.exit(0);
 })();
 `;
@@ -322,5 +359,83 @@ test('the debugger is on before the page the test opens navigates (the enable he
   const order = JSON.parse(/^order (.*)$/m.exec(r.out)[1]);
   console.log('order of a page opened by newPage: ' + order.join(', '));
   assert.deepEqual(order, ['Debugger.enable sent', 'Debugger.enable answered', 'navigation']);
+  r.done();
+});
+
+// quire#1532 (keyword: input apart from the pause): a page paused in the debugger drops the input that reaches it, so a pause
+// and an input exclude each other. The orders are the stand-in session's own, on the stand-in's clock
+const orderOf = (out) => JSON.parse(/^order (.*)$/m.exec(out)[1]).filter((each) => each !== 'navigation');
+
+test('a key pressed during the pause is sent once the page runs again', async () => {
+  const r = await play({ MODE: 'input-in-pause', OPEN: '1' });
+  assert.deepEqual(orderOf(r.out), ['Debugger.pause sent', 'a key pressed', 'Debugger.resume answered', 'Input.dispatchKeyEvent sent']);
+  assert.equal(r.read(r.files[0]).pause.frames[0].function, 'loop');
+  r.done();
+});
+
+test('a key pressed while a pause the page did not take is withdrawn is sent once it is', async () => {
+  const r = await play({ MODE: 'input-no-pause', OPEN: '1' });
+  assert.deepEqual(orderOf(r.out), ['Debugger.pause sent', 'a key pressed', 'Debugger.disable answered', 'Input.dispatchKeyEvent sent']);
+  assert.match(r.read(r.files[0]).pause, /^not available: no pause within 3000 ms/);
+  r.done();
+});
+
+test('a key on its way when the capture begins: no pause is asked, said, and the profile taken', async () => {
+  const r = await play({ MODE: 'input-in-flight', OPEN: '1' });
+  assert.deepEqual(orderOf(r.out), ['a key pressed', 'Input.dispatchKeyEvent sent']);
+  const body = r.read(r.files[0]);
+  assert.equal(body.pause, 'not asked: a paused page drops input, and Input.dispatchKeyEvent is not answered yet');
+  assert.equal(body.profile.top[0].where, 'busy u:1:1');
+  r.done();
+});
+
+test('injected: a Playwright whose input cannot be followed: no pause is asked, said, and the profile taken', async () => {
+  const r = await play({ MODE: 'no-wire', OPEN: '1' });
+  const body = r.read(r.files[0]);
+  assert.match(body.pause, /^not asked: a paused page drops input, and the input sent to it cannot be followed: /);
+  assert.equal(body.profile.top[0].where, 'busy u:1:1');
+  assert.ok(!sentOf(r.out).some((s) => s.method === 'Debugger.pause'));
+  r.done();
+});
+
+// The page that is paused alone keeps its input waiting, with the pages it opened that can script it, which run in its
+// renderer. A page that is stuck outside script (an open alert) answers Debugger.disable only when it is let go
+test('while one page does not answer, a key to another page is sent, and its own keys and its popup\'s wait', async () => {
+  const r = await play({ MODE: 'two-pages', OPEN: '1' });
+  const order = orderOf(r.out);
+  assert.deepEqual(order.slice(0, 2), ['Input.dispatchKeyEvent sent to the other page', 'Debugger.disable answered']);
+  // the page's key and the popup's are of two sessions, whose order is not kept
+  assert.deepEqual(order.slice(2).sort(), ['Input.dispatchKeyEvent sent', 'Input.dispatchKeyEvent sent to the popup']);
+  r.done();
+});
+
+test('a popup that cannot script its opener runs apart from it: a key to it is sent while the opener does not answer', async () => {
+  const r = await play({ MODE: 'noopener', OPEN: '1' });
+  const order = orderOf(r.out);
+  // the popup's key and the other page's are of two sessions, whose order is not kept
+  assert.deepEqual(order.slice(0, 2).sort(), ['Input.dispatchKeyEvent sent to the other page', 'Input.dispatchKeyEvent sent to the popup']);
+  assert.deepEqual(order.slice(2), ['Debugger.disable answered', 'Input.dispatchKeyEvent sent']);
+  r.done();
+});
+
+test('a key on its way to another page does not keep the pause of this one back', async () => {
+  const r = await play({ MODE: 'other-in-flight', OPEN: '1' });
+  assert.equal(r.read(r.files[0]).pause.frames[0].function, 'loop');
+  r.done();
+});
+
+test('a capture after a pause was withdrawn turns the debugger on again, takes the frames, and turns it off', async () => {
+  const r = await play({ MODE: 'withdrawn', OPEN: '1', TEST_TIMEOUT: '18000', FILES: '2' });
+  assert.deepEqual(sentOf(r.out).map((s) => s.method.replace('Debugger.', '')), ['enable', 'setBreakpointsActive', 'pause', 'disable', 'enable', 'setBreakpointsActive', 'pause', 'resume', 'disable']);
+  const [first, second] = r.files.map(r.read);
+  assert.match(first.pause, /^not available: no pause within 3000 ms/);
+  assert.equal(second.debugger, 'off since an earlier capture withdrew its pause, enabled for this capture');
+  assert.equal(second.pause.frames[0].function, 'later');
+  r.done();
+});
+
+test('a capture after a pause was withdrawn whose Debugger.enable is not answered says why the debugger was off', async () => {
+  const r = await play({ MODE: 'withdrawn-silent', OPEN: '1', TEST_TIMEOUT: '18000', FILES: '2' });
+  assert.equal(r.read(r.files[1]).pause, 'not available: the debugger was off (an earlier capture withdrew its pause) and Debugger.enable was not answered within 2000 ms');
   r.done();
 });
