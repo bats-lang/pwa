@@ -49,14 +49,15 @@ const answered = gate.then(() => { order.push('Debugger.enable answered'); retur
 // is one the page gives, and in MODE input-in-flight it gives none; a paused page drops the command and answers it. MODE no-wire: a Playwright whose session cannot be reached
 // Target.getTargetInfo is the browser's own answer, given whatever the page does
 class Wire {
-  constructor(target, opener) { this.target = target; this.opener = opener; }
+  constructor(target, opener, canAccessOpener) { this.target = target; this.opener = opener; this.canAccessOpener = Boolean(canAccessOpener); }
   async send(method) {
-    if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: this.target, canAccessOpener: Boolean(this.opener), ...(this.opener ? { openerId: this.opener } : {}) } };
+    if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: this.target, canAccessOpener: this.canAccessOpener, ...(this.opener ? { openerId: this.opener } : {}) } };
     if (this.target !== 'page') { order.push(method + ' sent to the ' + this.target); return mode === 'other-in-flight' ? new Promise(() => {}) : {}; }
     order.push(method + (scene.paused ? ' dropped by the paused page' : ' sent')); return mode === 'input-in-flight' ? new Promise(() => {}) : {};
   }
 }
-const wire = new Wire('page'), otherWire = new Wire('other page'), popupWire = new Wire('popup', 'page');
+const wire = new Wire('page'), otherWire = new Wire('other page'), popupWire = new Wire('popup', 'page', mode !== 'noopener');
+const stuck = ['two-pages', 'noopener'].includes(mode);
 const press = () => { order.push('a key pressed'); wire.send('Input.dispatchKeyEvent', {}); };
 const session = Object.assign(new EventEmitter(), {
   ...(mode === 'no-wire' ? {} : { _connection: { toImpl: () => ({ _session: new Wire('page') }) } }),
@@ -66,9 +67,9 @@ const session = Object.assign(new EventEmitter(), {
     // MODE withdrawn: the first pause is not taken and the second is; MODE withdrawn-silent: the second enable is not answered
     if (method === 'Debugger.enable' && mode === 'withdrawn-silent' && counts.enable) return new Promise(() => {});
     if (method === 'Debugger.pause' && mode === 'withdrawn' && counts.enable > 1) setImmediate(() => session.emit('Debugger.paused', { reason: 'other', callFrames: [{ functionName: 'later', url: 'http://x/a.js', location: { scriptId: '1', lineNumber: 3, columnNumber: 4 } }] }));
-    // MODE two-pages: the page does not answer Debugger.disable until the keys to it, to its popup and to the other page
+    // MODE two-pages, and noopener, whose popup has an opener it cannot script: the page does not answer Debugger.disable until the keys to it, to its popup and to the other page
     // were pressed and everything that does not wait for it has gone
-    if (method === 'Debugger.disable' && mode === 'two-pages') return new Promise((resolve) => {
+    if (method === 'Debugger.disable' && stuck) return new Promise((resolve) => {
       for (const to of [wire, popupWire, otherWire]) to.send('Input.dispatchKeyEvent', {});
       setImmediate(() => { order.push(method + ' answered'); resolve({}); });
     });
@@ -127,7 +128,7 @@ globalThis.__browser = browser;
   if (process.env.OPEN === '1') { await (await launched.newContext()).newPage(); await page.goto('http://x/'); if (mode === 'input-in-flight') press();
     if (mode === 'other-in-flight') otherWire.send('Input.dispatchKeyEvent', {});
     // the popup is a page of its own, which the watch sees as it is made
-    if (mode === 'two-pages') { const popup = Object.assign(new EventEmitter(), page, { evaluate: () => Promise.resolve(1), context: () => ({ newCDPSession: async () => Object.assign(new EventEmitter(), { _connection: { toImpl: () => ({ _session: popupWire }) }, send: async () => ({}) }) }) }); opened.emit('page', popup); } }
+    if (stuck) { const popup = Object.assign(new EventEmitter(), page, { evaluate: () => Promise.resolve(1), context: () => ({ newCDPSession: async () => Object.assign(new EventEmitter(), { _connection: { toImpl: () => ({ _session: popupWire }) }, send: async () => ({}) }) }) }); opened.emit('page', popup); } }
   if (mode === 'held') { await answered; console.log('order ' + JSON.stringify(order)); process.exit(0); }
   if (early) {
     // a page is created and writes at once, before any scan could have seen it
@@ -405,6 +406,15 @@ test('while one page does not answer, a key to another page is sent, and its own
   assert.deepEqual(order.slice(0, 2), ['Input.dispatchKeyEvent sent to the other page', 'Debugger.disable answered']);
   // the page's key and the popup's are of two sessions, whose order is not kept
   assert.deepEqual(order.slice(2).sort(), ['Input.dispatchKeyEvent sent', 'Input.dispatchKeyEvent sent to the popup']);
+  r.done();
+});
+
+test('a popup that cannot script its opener runs apart from it: a key to it is sent while the opener does not answer', async () => {
+  const r = await play({ MODE: 'noopener', OPEN: '1' });
+  const order = orderOf(r.out);
+  // the popup's key and the other page's are of two sessions, whose order is not kept
+  assert.deepEqual(order.slice(0, 2).sort(), ['Input.dispatchKeyEvent sent to the other page', 'Input.dispatchKeyEvent sent to the popup']);
+  assert.deepEqual(order.slice(2), ['Debugger.disable answered', 'Input.dispatchKeyEvent sent']);
   r.done();
 });
 
