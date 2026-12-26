@@ -394,7 +394,10 @@ test('injected: a Playwright whose input cannot be followed: no pause is asked, 
 // renderer. A page that is stuck outside script (an open alert) answers Debugger.disable only when it is let go
 test('while one page does not answer, a key to another page is sent, and its own keys and its popup\'s wait', async () => {
   const r = await play({ MODE: 'two-pages', OPEN: '1' });
-  assert.deepEqual(orderOf(r.out), ['Input.dispatchKeyEvent sent to the other page', 'Debugger.disable answered', 'Input.dispatchKeyEvent sent', 'Input.dispatchKeyEvent sent to the popup']);
+  const order = orderOf(r.out);
+  assert.deepEqual(order.slice(0, 2), ['Input.dispatchKeyEvent sent to the other page', 'Debugger.disable answered']);
+  // the page's key and the popup's are of two sessions, whose order is not kept
+  assert.deepEqual(order.slice(2).sort(), ['Input.dispatchKeyEvent sent', 'Input.dispatchKeyEvent sent to the popup']);
   r.done();
 });
 
