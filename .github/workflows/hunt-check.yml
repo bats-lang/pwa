@@ -1,0 +1,78 @@
+# The scratch callers of hunt.yml and the tests of its tool (bats-lang/pwa#235; area: hunt). A file of
+# its own, not steps of check.yml: check.yml is repository-prototype's template with its holes
+# filled, so a changed pin moves it, and a template stays canonical only while it is the template.
+# The callers use the workflow by its own file (a commit cannot name itself), as an app calls it
+# by commit: three fresh jobs that all pass, then three that pass, hang and fail on purpose,
+# whose result the last job checks in the outputs.
+name: hunt-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The tool's tests (tools/hunt/src/hunt_tests.bats) against the fixtures of the jobs' results in
+  # tests/hunt and commands that pass, fail, hang and kill their timeout
+  hunt-tool:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Set up bats
+        uses: bats-lang/bats/.github/actions/setup@8e978dfe7fac83726730361329c91b0e829beaad # bats 8e978df (#287)
+        with:
+          working-directory: tools/hunt
+          bats-version-file: ../../.github/bats-version
+          repository-version-file: ../../.github/repository-version
+
+      - name: Test the tool
+        working-directory: tools/hunt
+        run: |
+          bats build --only debug --only native --repository "$HOME/repository"
+          bats test --repository "$HOME/repository"
+
+  hunt-passing:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    uses: ./.github/workflows/hunt.yml
+    with:
+      command: 'true'
+      jobs: 3
+      limit: 1m
+      job-timeout-minutes: 15
+      e2e-setup: false
+
+  hunt-mixed:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    uses: ./.github/workflows/hunt.yml
+    with:
+      command: 'case "$HUNT_JOB" in 1) exit 0 ;; 2) sleep 600 ;; 3) exit 7 ;; esac'
+      jobs: 3
+      limit: 5s
+      job-timeout-minutes: 15
+      e2e-setup: false
+      fail-on-finding: false
+
+  hunt-outcomes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: [hunt-passing, hunt-mixed]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job of the first hunt passed
+        env:
+          PASSED: ${{ needs.hunt-passing.outputs.passed }}
+        run: test "$PASSED" = 3
+
+      - name: The second hunt found one job passed, one hung and one failed with 7
+        env:
+          OUTCOMES: ${{ format('{0} {1} {2} {3} {4} {5} {6}', needs.hunt-mixed.outputs.passed, needs.hunt-mixed.outputs.failed, needs.hunt-mixed.outputs.signaled, needs.hunt-mixed.outputs.hung, needs.hunt-mixed.outputs.unknown, needs.hunt-mixed.outputs.missing, needs.hunt-mixed.outputs.unexpected) }}
+        run: test "$OUTCOMES" = "1 1 0 1 0 0 0"
