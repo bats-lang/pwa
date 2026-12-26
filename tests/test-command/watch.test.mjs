@@ -29,6 +29,13 @@ if (process.env.NO_CORE_NEEDED) { console.log('ran unchanged'); process.exit(0);
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const mode = process.env.MODE;
+// keyword: the stand-in's clock (pwa#419): every timer and Date of this process, the watch's too, is node:test's mock. It moves
+// 50 ms at a time, and what a move sets off gets a whole turn of the event loop before the next, so no speed of the machine
+// changes an order. In MODE held it stands still: the test holds that step open
+const { mock } = require('node:test');
+mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+const turn = () => { mock.timers.tick(50); setImmediate(() => setImmediate(turn)); };
+if (mode !== 'held') setImmediate(turn);
 const counts = { sessions: 0, enable: 0 };
 const scene = { paused: false, resumes: 0 };
 // pwa#377: each Debugger method the watch sent, with the ms since the driver started
@@ -355,7 +362,7 @@ test('the debugger is on before the page the test opens navigates (the enable he
 });
 
 // quire#1532 (keyword: input apart from the pause): a page paused in the debugger drops the input that reaches it, so a pause
-// and an input exclude each other. The orders are the stand-in session's own, so no speed of the runner changes them
+// and an input exclude each other. The orders are the stand-in session's own, on the stand-in's clock
 const orderOf = (out) => JSON.parse(/^order (.*)$/m.exec(out)[1]).filter((each) => each !== 'navigation');
 
 test('a key pressed during the pause is sent once the page runs again', async () => {
