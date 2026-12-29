@@ -34,9 +34,10 @@ const mode = process.env.MODE;
 // 50 ms at a time, and what a move sets off gets a whole turn of the event loop before the next, so no speed of the machine
 // changes an order. In MODE held it stands still: the test holds that step open
 const { mock } = require('node:test');
-mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+// MODE native keeps the machine's clock: gdb and the real processes it reads run on it, not on the mock
+if (mode !== 'native') mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
 const turn = () => { mock.timers.tick(50); setImmediate(() => setImmediate(turn)); };
-if (mode !== 'held') setImmediate(turn);
+if (mode !== 'held' && mode !== 'native') setImmediate(turn);
 const counts = { sessions: 0, enable: 0 };
 const scene = { paused: false, resumes: 0 };
 // pwa#377: each Debugger method the watch sent, with the ms since the driver started
