@@ -24,7 +24,7 @@ exports.chromium = new BrowserType();
 const PLAYWRIGHT_TEST = `
 exports.test = { info() { if (process.env.NO_INFO) throw new Error('outside a test'); return { testId: 't1', titlePath: ['a.spec.js', 'the test'], project: { name: 'desktop' }, timeout: Number(process.env.TEST_TIMEOUT), tags: (process.env.TAGS || '').split(',').filter(Boolean) }; } };
 `;
-// the driver launches, waits for an evidence file (or ends after WAIT_MS), and says what launch returned
+// the driver launches, waits for an evidence file (or ends after WAIT_MS; MODE native has no end of its own), and says what launch returned
 const DRIVER = `
 if (process.env.NO_CORE_NEEDED) { console.log('ran unchanged'); process.exit(0); }
 const { EventEmitter } = require('events');
@@ -146,11 +146,22 @@ globalThis.__browser = browser;
     page.emit('request', { method: () => 'GET', url: () => 'http://x/slow' });
   }
   const dir = process.env.PWA_TEST_EVIDENCE_DIR;
+  if (mode === 'native') {
+    // no clock: each change of the directory is looked at until the native file is there; the test's limit ends this process
+    const written = () => fs.readdirSync(dir).some((f) => f.endsWith('.json') && fs.readFileSync(dir + '/' + f, 'utf8').includes('native'));
+    fs.mkdirSync(dir, { recursive: true });
+    await new Promise((resolve) => {
+      const look = () => { if (written()) { changes.close(); resolve(); } };
+      const changes = fs.watch(dir, look);
+      look();
+    });
+    process.exit(0);
+  }
   const end = Date.now() + Number(process.env.WAIT_MS);
   while (Date.now() < end) {
     let found = false;
     try {
-      found = mode === 'native' ? fs.readdirSync(dir).some((f) => f.endsWith('.json') && fs.readFileSync(dir + '/' + f, 'utf8').includes('native')) : fs.readdirSync(dir).length >= Number(process.env.FILES || 1);
+      found = fs.readdirSync(dir).length >= Number(process.env.FILES || 1);
     } catch (e) { /* not made yet */ }
     if (found) break;
     await new Promise((r) => setTimeout(r, 200));
@@ -163,7 +174,7 @@ globalThis.__browser = browser;
 })();
 `;
 
-function play(env, { withCore = true, withTest = true, requires = 1, onOut = () => {} } = {}) {
+function play(env, { withCore = true, withTest = true, requires = 1, onOut = () => {}, signal } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pwa-watch-'));
   mkdirSync(join(root, 'node_modules', 'playwright-core'), { recursive: true });
   mkdirSync(join(root, 'node_modules', '@playwright', 'test'), { recursive: true });
@@ -171,10 +182,11 @@ function play(env, { withCore = true, withTest = true, requires = 1, onOut = () 
   if (withTest) writeFileSync(join(root, 'node_modules', '@playwright', 'test', 'index.js'), PLAYWRIGHT_TEST);
   writeFileSync(join(root, 'driver.cjs'), DRIVER);
   const evidence = join(root, 'evidence');
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [...Array(requires).fill(['--require', WATCH]).flat(), 'driver.cjs'], {
-      cwd: root, env: { ...process.env, PWA_TEST_EVIDENCE_DIR: evidence, WAIT_MS: '20000', ...env },
+      cwd: root, env: { ...process.env, PWA_TEST_EVIDENCE_DIR: evidence, WAIT_MS: '20000', ...env }, signal, killSignal: 'SIGKILL',
     });
+    child.once('error', reject);
     let out = ''; let err = '';
     child.stdout.on('data', (d) => { out += d; onOut(out, child); });
     child.stderr.on('data', (d) => { err += d; });
@@ -352,7 +364,7 @@ test('a frozen renderer (SIGSTOP) gets its stacks, its kernel state, cgroup and 
   try {
     frozen.kill('SIGSTOP');
     await kernelSays(t, frozen, 'stopped', stopped);
-    const r = await play({ MODE: 'native', WAIT_MS: '120000', FROZEN_PID: String(frozen.pid), GPU_PID: String(gpu.pid) });
+    const r = await play({ MODE: 'native', FROZEN_PID: String(frozen.pid), GPU_PID: String(gpu.pid) }, { signal: t.signal });
     const body = r.read(r.files.filter((f) => f.endsWith('.json'))[0]);
     const one = body.native.renderers[0];
     assert.equal(one.pid, frozen.pid);
@@ -370,20 +382,28 @@ test('a frozen renderer (SIGSTOP) gets its stacks, its kernel state, cgroup and 
   } finally { frozen.kill('SIGKILL'); gpu.kill('SIGKILL'); }
 });
 
-test('a busy renderer is not attached to', async () => {
-  const frozen = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  try {
-    const processes = watch.cpuOver([{ id: frozen.pid, type: 'renderer', cpuTime: 1 }], [{ id: frozen.pid, type: 'renderer', cpuTime: 1.5 }], 1000);
-    assert.deepEqual(watch.frozenOf(processes).busy.map((p) => p.pid), [frozen.pid]);
-    assert.deepEqual(watch.frozenOf(watch.cpuOver([{ id: 7, type: 'renderer', cpuTime: 1 }], [{ id: 7, type: 'renderer', cpuTime: 1.05 }], 1000)).busy, []);
-  } finally { frozen.kill('SIGKILL'); }
+test('a busy renderer is told from a frozen one', () => {
+  const after = (cpuTime) => watch.frozenOf(watch.cpuOver([{ id: 7, type: 'renderer', cpuTime: 1 }], [{ id: 7, type: 'renderer', cpuTime }], 1000)).busy.map((p) => p.pid);
+  assert.deepEqual(after(1.5), [7]);
+  assert.deepEqual(after(1.05), []);
 });
 
-test('every command has a hard limit: one that never returns is ended, and its group with it', async () => {
-  const never = await watch.run('sh', ['-c', 'sleep 60 & wait'], 400);
+// a process is over when /proc has it no more, or as a zombie that its new parent has not reaped
+const over = (pid) => {
+  try { return /[)] Z [^)]*$/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch (e) { if (['ENOENT', 'ESRCH'].includes(e.code)) return true; throw e; }
+};
+
+test('every command has a hard limit: one that never returns is ended, and its group with it', { timeout: 30000 }, async (t) => {
+  // the grandchild's sleep is longer than the test's limit, so only the end of the group ends it in time
+  const never = await watch.run('sh', ['-c', 'sleep 600 & echo $!; wait'], 400);
   assert.equal(never.ok, false);
   assert.equal(never.timedOut, true);
-  console.log(`a command that never returns: ended after ${never.ms} ms (limit 400 ms), timedOut ${never.timedOut}`);
+  assert.match(never.stdout, /^\d+\n$/);
+  const grandchild = Number(never.stdout);
+  console.log(`a command that never returns: ended after ${never.ms} ms (limit 400 ms), timedOut ${never.timedOut}; its grandchild ${grandchild} must end too`);
+  try {
+    await kernelSays(t, { pid: grandchild, exitCode: null, signalCode: null }, 'ended', over);
+  } catch (e) { process.kill(grandchild, 'SIGKILL'); throw e; }
   const wrapped = watch.rooted(['gdb', '-p', '1'], 15000);
   assert.deepEqual(wrapped.slice(wrapped.indexOf('timeout')), ['timeout', '-s', 'KILL', '13', 'gdb', '-p', '1']);
 });
