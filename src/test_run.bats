@@ -1808,7 +1808,7 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "  if (useGdb) result.kernel = await kernelTasks(pid);\n")
   val () = _bput(out, "  const gdb = useGdb ? find('gdb') : null;\n")
   val () = _bput(out, "  if (gdb) result.gdb = await gdbStacks(gdb, pid, maps, corePath);\n")
-  val () = _bput(out, "  else result.gdb = useGdb ? 'not available: gdb is not installed' : 'not used: the process is not attached to';\n")
+  val () = _bput(out, "  else result.gdb = useGdb ? 'not available: gdb is not installed' : 'not used: gdb is for the renderers';\n")
   val () = _bput(out, "  if (!(result.gdb && result.gdb.ok)) result.fallback = await fallbackStacks(pid);\n")
   val () = _bput(out, "  return result;\n")
   val () = _bput(out, "};\n")

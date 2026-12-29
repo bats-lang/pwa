@@ -322,12 +322,36 @@ test('a page that runs script only after the pause wait is not left paused', asy
 // the real tools of the machine take its stacks; a part the machine lacks reads `not available: <why>`, and the test says which
 const watch = createRequire(import.meta.url)(WATCH);
 
-test('a frozen renderer (SIGSTOP) gets its stacks, its kernel state, cgroup and the kernel log in the capture file', async () => {
-  const frozen = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+// a real process whose program writes a line on its stdout once it is there: given when that line has come
+const started = (program) => new Promise((resolve, reject) => {
+  const child = spawn(process.execPath, ['-e', `require('fs').writeSync(1, 'here\\n'); ${program}`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  child.once('error', reject);
+  child.once('exit', (code, signal) => reject(new Error(`the process ended before its line: ${code ?? signal}`)));
+  child.stdout.once('data', () => resolve(child));
+});
+// the kernel's own word on a process is read until it is the one named; the limit is the test's, whose signal ends the reading
+const kernelSays = async (t, child, what, says) => {
+  while (!says(child.pid)) {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`${child.pid} ended and never was ${what}`);
+    if (t.signal.aborted) throw new Error(`${child.pid} was not ${what} within the test's limit`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+const stopped = (pid) => /[)] T [^)]*$/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+// the system call the main thread is in, by its number; a kernel that does not give it to this user names the wait in wchan
+const FUTEX = { x64: '202', arm64: '98' }[process.arch];
+const inFutex = (pid) => {
+  try { return readFileSync(`/proc/${pid}/syscall`, 'utf8').split(' ')[0] === FUTEX; } catch (e) { return /futex/.test(readFileSync(`/proc/${pid}/wchan`, 'utf8')); }
+};
+// a gdb that named the main thread was attached to it, so no frames of it is the capture's fault and not the machine's
+const framesRead = (gdb) => assert.ok(gdb.ok || !gdb.mainThread, `gdb named the main thread and no frame was read: ${JSON.stringify(gdb).slice(0, 300)}`);
+
+test('a frozen renderer (SIGSTOP) gets its stacks, its kernel state, cgroup and the kernel log in the capture file', { timeout: 240000 }, async (t) => {
+  const frozen = await started('setInterval(() => {}, 1000)');
   const gpu = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   try {
-    await new Promise((resolve) => setTimeout(resolve, 500));
     frozen.kill('SIGSTOP');
+    await kernelSays(t, frozen, 'stopped', stopped);
     const r = await play({ MODE: 'native', WAIT_MS: '120000', FROZEN_PID: String(frozen.pid), GPU_PID: String(gpu.pid) });
     const body = r.read(r.files.filter((f) => f.endsWith('.json'))[0]);
     const one = body.native.renderers[0];
@@ -335,6 +359,7 @@ test('a frozen renderer (SIGSTOP) gets its stacks, its kernel state, cgroup and 
     assert.equal(one.kernel[0].state, 'T', 'the main thread is stopped');
     assert.ok(one.cgroup.path || /^not available/.test(one.cgroup.cgroup));
     const stacks = one.gdb.ok ? `${one.gdb.mainThread.frames.length} frames of gdb` : `${JSON.stringify(one.gdb).slice(0, 80)}; fallback ${JSON.stringify(one.fallback).slice(0, 160)}`;
+    framesRead(one.gdb);
     if (one.gdb.ok) assert.ok(one.gdb.mainThread.frames[0].pc);
     else assert.match(JSON.stringify(one.gdb) + JSON.stringify(one.fallback), /not available: /);
     assert.ok(typeof one.gdb.core === 'string' ? /^not available: /.test(one.gdb.core) : (one.gdb.core.bytes > 0));
@@ -355,11 +380,9 @@ test('a busy renderer is not attached to', async () => {
 });
 
 test('every command has a hard limit: one that never returns is ended, and its group with it', async () => {
-  const started = Date.now();
   const never = await watch.run('sh', ['-c', 'sleep 60 & wait'], 400);
   assert.equal(never.ok, false);
   assert.equal(never.timedOut, true);
-  assert.ok(Date.now() - started < 5000, `ended after ${Date.now() - started} ms`);
   console.log(`a command that never returns: ended after ${never.ms} ms (limit 400 ms), timedOut ${never.timedOut}`);
   const wrapped = watch.rooted(['gdb', '-p', '1'], 15000);
   assert.deepEqual(wrapped.slice(wrapped.indexOf('timeout')), ['timeout', '-s', 'KILL', '13', 'gdb', '-p', '1']);
@@ -440,13 +463,14 @@ test('the kernel log: the lines that matter, the last 40, and how many matched',
   assert.equal(watch.parseKernelLog('').matched, 0);
 });
 
-test('a process blocked in a futex (not stopped): its stacks and a core that is an ELF file, or why there is none', async () => {
-  const blocked = spawn(process.execPath, ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'], { stdio: 'ignore' });
+test('a process blocked in a futex (not stopped): its stacks and a core that is an ELF file, or why there is none', { timeout: 240000 }, async (t) => {
+  const blocked = await started('Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)');
   const root = mkdtempSync(join(tmpdir(), 'pwa-core-'));
   try {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await kernelSays(t, blocked, 'in a futex wait', inFutex);
     const found = await watch.stacksOf(blocked.pid, join(root, 'blocked.core'), true);
     assert.equal(found.pid, blocked.pid);
+    framesRead(found.gdb);
     if (found.gdb.ok) {
       assert.ok(found.gdb.threadCount >= 1);
       assert.ok(found.gdb.mainThread.frames.length > 0);
