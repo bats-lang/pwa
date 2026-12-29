@@ -1081,14 +1081,15 @@ fn _version_gate (): @(version_gate, $B.builder_v) = let
 in @(found, text) end
 
 (* ============================================================
-   2c. The prerequisites of the native stacks (bats-lang/pwa#231, keyword: native-stacks)
+   2c. The prerequisites of the native stacks (bats-lang/pwa#231)
    ============================================================ *)
 
 (* What the native stacks of a frozen page need of the machine: one of gdb,
    eu-stack and pstack; timeout; root, or sudo without a password; a
    ptrace_scope of 0 without either; a kernel log that can be read. Each one
    missing is said on stderr with what to install, and nothing stops the run.
-   sudo and dmesg are run under timeout, so none waits for ever. *)
+   dmesg, and what sudo runs, end by SIGKILL after 5 s; id only prints its uid
+   and has no limit. *)
 
 datatype stack_tool = StackToolInstalled | NoStackTool
 
@@ -1242,13 +1243,13 @@ in line end
 
 datatype command_end =
   | CommandSucceeded   (* it exited with status 0 *)
-  | CommandFailed      (* any other end, its 5 s over, or it could not start *)
+  | CommandFailed      (* any other end, its limit over, or it could not start *)
 
-(* timeout 5 <command>, with nothing to read and nothing shown *)
-fn _within_5_seconds (command: $L.listv($P.arg_entry)): command_end = let
-  val @(nul_x | x) = $P.path_of_string_proved("timeout")
+(* The program (looked up on PATH) run with argv, with nothing to read and
+   nothing shown *)
+fn _end_of {pn:nat | pn < 524288} (program: string pn, argv: $L.listv($P.arg_entry)): command_end = let
+  val @(nul_x | x) = $P.path_of_string_proved(program)
   val @(fz_x, bv_x) = $A.barr_freeze(x)
-  val argv = $L.list_vt_cons(_arg_s("timeout"), $L.list_vt_cons(_arg_s("5"), command))
   val ended = (case+ $P.spawn_inherit_env_proved(nul_x | bv_x, argv, $P.dev_null(), $P.dev_null(), $P.dev_null()) of
     | ~$R.err(_) => CommandFailed()
     | ~$R.ok(sp) => let
@@ -1267,10 +1268,16 @@ fn _within_5_seconds (command: $L.listv($P.arg_entry)): command_end = let
   val () = $A.barr_free($A.barr_thaw(fz_x))
 in ended end
 
-(* sudo -n <program>: it asks for no password, and fails where one is needed *)
+(* timeout -s KILL 5 <program>, the argv of it: a program cannot ignore SIGKILL *)
+fn _limited {sn:nat} (program: string sn): $L.listv($P.arg_entry) =
+  $L.list_vt_cons(_arg_s("timeout"), $L.list_vt_cons(_arg_s("-s"), $L.list_vt_cons(_arg_s("KILL"),
+    $L.list_vt_cons(_arg_s("5"), $L.list_vt_cons(_arg_s(program), $L.list_vt_nil())))))
+
+(* sudo -n timeout -s KILL 5 <program>: it asks for no password, and fails where
+   one is needed. timeout is inside sudo because a user that is not root cannot
+   signal what sudo runs as root *)
 fn _by_sudo {sn:nat} (program: string sn): command_end =
-  _within_5_seconds($L.list_vt_cons(_arg_s("sudo"), $L.list_vt_cons(_arg_s("-n"),
-    $L.list_vt_cons(_arg_s(program), $L.list_vt_nil()))))
+  _end_of("sudo", $L.list_vt_cons(_arg_s("sudo"), $L.list_vt_cons(_arg_s("-n"), _limited(program))))
 
 fn _privilege (): privilege = let
   var user : $B.builder_v = $B.create()
@@ -1285,7 +1292,7 @@ end
 
 fn _kernel_log (): kernel_log =
   if ~_installed("dmesg") then NoDmesg()
-  else (case+ _within_5_seconds($L.list_vt_cons(_arg_s("dmesg"), $L.list_vt_nil())) of
+  else (case+ _end_of("timeout", _limited("dmesg")) of
     | CommandSucceeded() => KernelLogReadable()
     | CommandFailed() => (case+ _by_sudo("dmesg") of
       | CommandSucceeded() => KernelLogReadable()
