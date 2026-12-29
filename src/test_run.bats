@@ -131,23 +131,27 @@ fun _fill {sn:nat}{l:agz}{i:nat | i <= sn} .<sn - i>.
     val () = $A.set<byte>(a, i, int2byte0(char2int0(string_get_at(s, i))))
   in _fill(a, s, n, i + 1) end
 
-(* The variable name's value appended to out: whether it is set and not
-   empty *)
-fn _env {sn:pos | sn < 1048576} (name: string sn, out: !$B.builder_v >> $B.builder_v): bool = let
+(* The variable name's value, cut at `most` bytes, appended to out: whether
+   it is set and not empty *)
+fn _env_most {sn:pos | sn < 1048576}{most:pos | most <= 1048576}
+  (name: string sn, most: int most, out: !$B.builder_v >> $B.builder_v): bool = let
   val n = g1u2i(string1_length(name))
   val a = $A.alloc<byte>(n)
   val () = _fill(a, name, n, 0)
   val @(fz_a, bv_a) = $A.freeze<byte>(a)
-  val buf = $A.alloc<byte>(4096)
-  val got = $E.get(bv_a, n, buf, 4096)
+  val buf = $A.alloc<byte>(most)
+  val got = $E.get(bv_a, n, buf, most)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
   val k = (case+ got of | ~$R.some(k) => k | ~$R.none() => 0): int
   val @(fz_b, bv_b) = $A.freeze<byte>(buf)
-  val () = _put_range(bv_b, 0, k, 4096, out)
+  val () = _put_range(bv_b, 0, k, most, out)
   val () = $A.drop<byte>(fz_b, bv_b)
   val () = $A.free<byte>($A.thaw<byte>(fz_b))
 in k > 0 end
+
+fn _env {sn:pos | sn < 1048576} (name: string sn, out: !$B.builder_v >> $B.builder_v): bool =
+  _env_most(name, 4096, out)
 
 (* The process's arguments, NUL-separated, into buf: their length *)
 fn _args {l:agz} (buf: !$A.arr(byte, l, 4096)): int =
@@ -195,15 +199,13 @@ fun _put_line {l:agz}{i:nat} .<max(4096 - i, 0)>.
     else let val () = _put(out, c) in _put_line(b, i + 1, k, out) end
   end
 
-(* sh -c script with args as $1, $2, ...: the first line of its stdout
-   appended to out, and its status (-1 when sh could not be run). What
-   it writes to stderr is shown. *)
-fn _sh {sn:nat}
-  (script: string sn, args: $L.listv($P.arg_entry), out: !$B.builder_v >> $B.builder_v): int = let
-  val @(nul_x | x) = $P.path_of_string_proved("sh")
+(* The program (looked up on PATH) run with argv: the first line of its
+   stdout appended to out, and its status (-1 when it could not be run).
+   What it writes to stderr is shown. *)
+fn _first_line {pn:nat | pn < 524288}
+  (program: string pn, argv: $L.listv($P.arg_entry), out: !$B.builder_v >> $B.builder_v): int = let
+  val @(nul_x | x) = $P.path_of_string_proved(program)
   val @(fz_x, bv_x) = $A.barr_freeze(x)
-  val argv = $L.list_vt_cons(_arg_s("sh"), $L.list_vt_cons(_arg_s("-c"),
-    $L.list_vt_cons(_arg_s(script), $L.list_vt_cons(_arg_s("sh"), args))))
   val buf = $A.alloc<byte>(4096)
   val rc = (case+ $P.spawn_inherit_env_proved(nul_x | bv_x, argv, $P.dev_null(), $P.pipe_new(), $P.inherit()) of
     | ~$R.ok(sp) => let
@@ -226,6 +228,12 @@ fn _sh {sn:nat}
   val () = $A.cborrow_drop(fz_x, bv_x)
   val () = $A.barr_free($A.barr_thaw(fz_x))
 in rc end
+
+(* sh -c script with args as $1, $2, ...: as _first_line *)
+fn _sh {sn:nat}
+  (script: string sn, args: $L.listv($P.arg_entry), out: !$B.builder_v >> $B.builder_v): int =
+  _first_line("sh", $L.list_vt_cons(_arg_s("sh"), $L.list_vt_cons(_arg_s("-c"),
+    $L.list_vt_cons(_arg_s(script), $L.list_vt_cons(_arg_s("sh"), args)))), out)
 
 (* The number b starts with, or ~1 when it starts with none *)
 fn _number_of (b: $B.builder_v): int = let
@@ -1073,6 +1081,236 @@ fn _version_gate (): @(version_gate, $B.builder_v) = let
 in @(found, text) end
 
 (* ============================================================
+   2c. The prerequisites of the native stacks (bats-lang/pwa#231)
+   ============================================================ *)
+
+(* What the native stacks of a frozen page need of the machine: one of gdb,
+   eu-stack and pstack; timeout; root, or sudo without a password; a
+   ptrace_scope of 0 without either; a kernel log that can be read. Each one
+   missing is said on stderr with what to install, and nothing stops the run.
+   Each command run here ends by SIGKILL at its limit. *)
+
+datatype stack_tool = StackToolInstalled | NoStackTool
+
+datatype privilege =
+  | RunsAsRoot
+  | SudoWithoutPassword
+  | NoPrivilege
+
+datatype kernel_log =
+  | KernelLogReadable
+  | KernelLogRefused   (* dmesg failed, by itself and by sudo *)
+  | NoDmesg            (* dmesg is not installed *)
+
+(* The machine as the check found it; the int is ptrace_scope, below 0 when
+   the kernel has none *)
+datavtype machine =
+  | OtherSystem
+  | LinuxWithoutTimeout of (stack_tool)   (* nothing that needs a limit was run *)
+  | LinuxMachine of (stack_tool, privilege, int, kernel_log)
+
+#define NOT_AVAILABLE "gen-pwa test: native stacks of a frozen renderer: not available: "
+#define LACKS_LINUX "this is not Linux (no /proc, no ptrace_scope)\n"
+#define LACKS_STACK_TOOL "none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)\n"
+#define LACKS_TIMEOUT "timeout is not installed, and it bounds each command (apt install coreutils)\n"
+#define LACKS_SUDO "passwordless sudo (the kernel stacks, dmesg and attaching to a renderer need root; add a NOPASSWD sudoers rule for this user, apt install sudo)\n"
+#define LACKS_DMESG "dmesg is not installed (apt install util-linux)\n"
+#define LACKS_KERNEL_LOG "the kernel log is not readable (kernel.dmesg_restrict; passwordless sudo or root reads it)\n"
+
+fn _lacks {sn:nat} (out: !$B.builder_v >> $B.builder_v, what: string sn): void = let
+  val () = _bput(out, NOT_AVAILABLE)
+in _bput(out, what) end
+
+fn _lacks_stack_tool (out: !$B.builder_v >> $B.builder_v, tool: stack_tool): void =
+  case+ tool of
+  | StackToolInstalled() => ()
+  | NoStackTool() => _lacks(out, LACKS_STACK_TOOL)
+
+(* A line for each prerequisite the machine (consumed) lacks *)
+fn prerequisite_lines (found: machine): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val () = (case+ found of
+    | ~OtherSystem() => _lacks(out, LACKS_LINUX)
+    | ~LinuxWithoutTimeout(tool) => let
+        val () = _lacks_stack_tool(out, tool)
+      in _lacks(out, LACKS_TIMEOUT) end
+    | ~LinuxMachine(tool, privilege, scope, log) => let
+        val () = _lacks_stack_tool(out, tool)
+        val () = (case+ privilege of
+          | RunsAsRoot() => ()
+          | SudoWithoutPassword() => ()
+          | NoPrivilege() => let
+              val () = _lacks(out, LACKS_SUDO)
+            in
+              if scope > 0 then let
+                val () = _lacks(out, "ptrace_scope is ")
+                val () = _put_nat(out, scope)
+              in _bput(out, ", so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\n") end
+              else ()
+            end)
+      in
+        case+ log of
+        | KernelLogReadable() => ()
+        | KernelLogRefused() => _lacks(out, LACKS_KERNEL_LOG)
+        | NoDmesg() => _lacks(out, LACKS_DMESG)
+      end): void
+in out end
+
+(* Whether the path (a builder, consumed) is a file that can be executed, or a
+   link to one *)
+fn _executable_at (path: $B.builder_v): bool = let
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  val found = (case+ $F.file_info(path_borrow, 524288) of
+    | ~$F.FileInfoFailed(_) => false
+    | ~$F.FileInfo(kind, _, mode, _) => (case+ kind of
+      | $F.RegularFile() => $F.mode_is_executable(mode)
+      | $F.Symlink() => (case+ $F.file_mode(path_borrow, 524288) of
+        | ~$R.ok(target_mode) => $F.mode_is_executable(target_mode)
+        | ~$R.err(_) => false)
+      | $F.Directory() => false
+      | $F.OtherFile() => false)): bool
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in found end
+
+(* Where the directory of PATH that starts at i ends: its colon, or k *)
+fun _directory_end {l:agz}{i:nat} .<max(524288 - i, 0)>.
+  (b: !$A.borrow(byte, l, 524288), i: int i, k: int): int =
+  if i >= k then k
+  else if i >= 524288 then k
+  else if byte2int0($A.read<byte>(b, i)) = 58 then i
+  else _directory_end(b, i + 1, k)
+
+(* Whether a directory of b[i, k), PATH's value, has the tool; an empty one is
+   passed over, as the page watch's find does *)
+fun _tool_from {sn:nat}{l:agz}{i:nat} .<max(524288 - i, 0)>.
+  (name: string sn, b: !$A.borrow(byte, l, 524288), i: int i, k: int): bool =
+  if i >= k then false
+  else if i >= 524288 then false
+  else let
+    val stop = _directory_end(b, i, k)
+    var path : $B.builder_v = $B.create()
+    val () = _put_range(b, i, stop, 524288, path)
+    val () = _bput(path, "/")
+    val () = _bput(path, name)
+    val here = _executable_at(path)
+    val next = g1ofg0(stop + 1)
+  in
+    if here && stop > i then true
+    else if next <= i then false
+    else _tool_from(name, b, next, k)
+  end
+
+(* Whether the tool is on PATH; a PATH over 128 KiB is cut (Linux takes no
+   longer variable) *)
+fn _installed {sn:nat} (name: string sn): bool = let
+  var value : $B.builder_v = $B.create()
+  val _ = _env_most("PATH", 131072, value)
+  val @(array, size) = $B.to_arr(value)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val found = _tool_from(name, view, 0, size)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in found end
+
+(* The first line of a file of /proc, whose size reads as 0: empty when it
+   cannot be read *)
+fn _proc_line {sn:nat} (name: string sn): $B.builder_v = let
+  var path : $B.builder_v = $B.create()
+  val () = _bput(path, name)
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  var line : $B.builder_v = $B.create()
+  val () = (case+ $F.file_open(path_borrow, 524288, $F.ReadOnly(), $F.OpenExisting(), 0) of
+    | ~$R.err(_) => ()
+    | ~$R.ok(fd) => let
+        val buffer = $A.alloc<byte>(4096)
+        val count = (case+ $F.file_read(fd, buffer, 4096) of
+          | ~$R.ok(count) => count
+          | ~$R.err(_) => 0): int
+        val () = $R.discard<int><$F.io_error>($F.file_close(fd))
+        val @(frozen, view) = $A.freeze<byte>(buffer)
+        val () = _put_line(view, 0, count, line)
+        val () = $A.drop<byte>(frozen, view)
+      in $A.free<byte>($A.thaw<byte>(frozen)) end)
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in line end
+
+datatype command_end =
+  | CommandSucceeded   (* it exited with status 0 *)
+  | CommandFailed      (* any other end, its limit over, or it could not start *)
+
+(* timeout -s KILL <seconds> <command>, the argv of it: a program cannot ignore
+   SIGKILL *)
+fn _limited {sn:nat} (seconds: string sn, command: $L.listv($P.arg_entry)): $L.listv($P.arg_entry) =
+  $L.list_vt_cons(_arg_s("timeout"), $L.list_vt_cons(_arg_s("-s"), $L.list_vt_cons(_arg_s("KILL"),
+    $L.list_vt_cons(_arg_s(seconds), command))))
+
+(* The argv of _limited run, with nothing to read and nothing shown *)
+fn _end_of (argv: $L.listv($P.arg_entry)): command_end = let
+  val @(nul_x | x) = $P.path_of_string_proved("timeout")
+  val @(fz_x, bv_x) = $A.barr_freeze(x)
+  val ended = (case+ $P.spawn_inherit_env_proved(nul_x | bv_x, argv, $P.dev_null(), $P.dev_null(), $P.dev_null()) of
+    | ~$R.err(_) => CommandFailed()
+    | ~$R.ok(sp) => let
+        val+ ~$P.spawn_pipes_mk(child, sin_p, sout_p, serr_p) = sp
+        val () = $P.pipe_end_close(sin_p)
+        val () = $P.pipe_end_close(sout_p)
+        val () = $P.pipe_end_close(serr_p)
+      in
+        case+ $P.child_wait_outcome(child) of
+        | ~$P.child_exited(status) => if status = 0 then CommandSucceeded() else CommandFailed()
+        | ~$P.child_signaled(_) => CommandFailed()
+        | ~$P.child_wait_failed(_) => CommandFailed()
+        | ~$P.child_wait_unexpected(_) => CommandFailed()
+      end): command_end
+  val () = $A.cborrow_drop(fz_x, bv_x)
+  val () = $A.barr_free($A.barr_thaw(fz_x))
+in ended end
+
+(* timeout -s KILL 10 sudo -n timeout -s KILL 5 <program>: the inner limit ends
+   the program, which a user that is not root cannot signal; the outer one ends
+   the wait for a sudo that does not return *)
+fn _by_sudo {sn:nat} (program: string sn): command_end =
+  _end_of(_limited("10", $L.list_vt_cons(_arg_s("sudo"), $L.list_vt_cons(_arg_s("-n"),
+    _limited("5", $L.list_vt_cons(_arg_s(program), $L.list_vt_nil()))))))
+
+fn _privilege (): privilege = let
+  var user : $B.builder_v = $B.create()
+  val status = _first_line("timeout", _limited("5", $L.list_vt_cons(_arg_s("id"), $L.list_vt_cons(_arg_s("-u"), $L.list_vt_nil()))), user)
+  val root = _builder_is(user, "0")
+in
+  if status = 0 && root then RunsAsRoot()
+  else (case+ _by_sudo("true") of
+    | CommandSucceeded() => SudoWithoutPassword()
+    | CommandFailed() => NoPrivilege())
+end
+
+fn _kernel_log (): kernel_log =
+  if ~_installed("dmesg") then NoDmesg()
+  else (case+ _end_of(_limited("5", $L.list_vt_cons(_arg_s("dmesg"), $L.list_vt_nil()))) of
+    | CommandSucceeded() => KernelLogReadable()
+    | CommandFailed() => (case+ _by_sudo("dmesg") of
+      | CommandSucceeded() => KernelLogReadable()
+      | CommandFailed() => KernelLogRefused()))
+
+fn _machine (): machine =
+  if ~_builder_is(_proc_line("/proc/sys/kernel/ostype"), "Linux") then OtherSystem()
+  else let
+    val tool = (if _installed("gdb") then StackToolInstalled()
+      else if _installed("eu-stack") then StackToolInstalled()
+      else if _installed("pstack") then StackToolInstalled()
+      else NoStackTool()): stack_tool
+  in
+    if ~_installed("timeout") then LinuxWithoutTimeout(tool)
+    else LinuxMachine(tool, _privilege(), _number_of(_proc_line("/proc/sys/kernel/yama/ptrace_scope")), _kernel_log())
+  end
+
+(* ============================================================
    3. The workers
    ============================================================ *)
 
@@ -1382,12 +1620,213 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "  } catch (e) { return null; }\n")
   val () = _bput(out, "};\n")
   val () = _bput(out, "const numbers = new Map();\n")
-  val () = _bput(out, "const write = (info, body, reason) => {\n")
+  val () = _bput(out, "const evidenceBase = (info) => {\n")
   val () = _bput(out, "  const name = ((info ? info.project + '-' + info.title : 'outside-a-test').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 100)) || 'test';\n")
   val () = _bput(out, "  const n = (numbers.get(name) || 0) + 1; numbers.set(name, n);\n")
-  val () = _bput(out, "  const file = path.resolve(DIR, name + '-' + n + '.json');\n")
-  val () = _bput(out, "  try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(file, JSON.stringify(body, null, 2)); say('hang evidence: ' + file + ' (' + reason + ')'); } catch (e) { say('hang evidence not available: cannot write ' + file + ': ' + why(e)); }\n")
+  val () = _bput(out, "  return path.resolve(DIR, name + '-' + n);\n")
   val () = _bput(out, "};\n")
+  val () = _bput(out, "const write = (file, body, reason) => {\n")
+  val () = _bput(out, "  try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(body, null, 2)); fs.renameSync(file + '.tmp', file); if (reason) say('hang evidence: ' + file + ' (' + reason + ')'); } catch (e) { say('hang evidence not available: cannot write ' + file + ': ' + why(e)); }\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const cp = require('child_process');\n")
+  val () = _bput(out, "const NL = String.fromCharCode(10), QUOTE = String.fromCharCode(34);\n")
+  val () = _bput(out, "const HELPER_MS = 5000, FALLBACK_MS = 10000, GDB_S = 15, CORE_S = 15, FROZEN_CPU_S = 0.1, CPU_WINDOW_MS = 1000, FRAMES = 40, MOST_RENDERERS = 6, MOST_OTHERS = 4;\n")
+  val () = _bput(out, "const CORE_MAX_BYTES = 268435456, QUIET_MIN_BYTES = 16777216, QUIET_MOST = 200, LOG_LINES = 40, READ_MOST = 2000;\n")
+  val () = _bput(out, "const GDB_MS = (GDB_S + CORE_S) * 1000 + 2000;\n")
+  val () = _bput(out, "const text = (value) => String(value == null ? '' : value);\n")
+  val () = _bput(out, "const clip = (value, most) => { const t = text(value); return t.length > most ? t.slice(0, most) + NL + '... (' + (t.length - most) + ' more characters cut)' : t; };\n")
+  val () = _bput(out, "const oneLine = (value) => text(value).split(NL).join(' ').trim();\n")
+  val () = _bput(out, "const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;\n")
+  val () = _bput(out, "const find = (tool) => {\n")
+  val () = _bput(out, "  for (const dir of text(process.env.PATH).split(path.delimiter)) {\n")
+  val () = _bput(out, "    if (!dir) continue;\n")
+  val () = _bput(out, "    const file = path.join(dir, tool);\n")
+  val () = _bput(out, "    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return file; } catch (e) { /* not in this directory */ }\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return null;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const run = (command, args, ms) => new Promise((resolve) => {\n")
+  val () = _bput(out, "  const started = Date.now();\n")
+  val () = _bput(out, "  const done = (outcome) => resolve({ ok: false, code: 'error', stdout: '', stderr: '', timedOut: false, ...outcome, ms: Date.now() - started });\n")
+  val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    cp.execFile(command, args, { timeout: ms, killSignal: 'SIGKILL', maxBuffer: 16777216, encoding: 'utf8' }, (error, stdout, stderr) => {\n")
+  val () = _bput(out, "      done({ ok: !error, code: error ? (typeof error.code === 'number' ? error.code : String(error.code || error.signal || 'error')) : 0, stdout: stdout || '', stderr: stderr || '', timedOut: !!(error && error.killed), error: error ? why(error) : undefined });\n")
+  val () = _bput(out, "    });\n")
+  val () = _bput(out, "  } catch (e) { done({ error: why(e) }); }\n")
+  val () = _bput(out, "});\n")
+  val () = _bput(out, "const rooted = (args, ms) => {\n")
+  val () = _bput(out, "  const limited = ['timeout', '-s', 'KILL', String(Math.max(1, Math.floor(ms / 1000) - 2)), ...args];\n")
+  val () = _bput(out, "  return isRoot ? limited : ['sudo', '-n', ...limited];\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const runRoot = (args, ms) => { const full = rooted(args, ms); return run(full[0], full.slice(1), ms); };\n")
+  val () = _bput(out, "const unavailable = (outcome, what) => 'not available: ' + (clip(oneLine(outcome.stderr), 200) || outcome.error || what);\n")
+  val () = _bput(out, "const parseMaps = (input, exe) => {\n")
+  val () = _bput(out, "  const bases = new Map(); const regions = [];\n")
+  val () = _bput(out, "  for (const line of text(input).split(NL)) {\n")
+  val () = _bput(out, "    const f = line.trim().split(/ +/);\n")
+  val () = _bput(out, "    if (f.length < 5 || f[0].indexOf('-') < 0) continue;\n")
+  val () = _bput(out, "    const [lo, hi] = f[0].split('-');\n")
+  val () = _bput(out, "    const name = f.slice(5).join(' ').replace(/ [(]deleted[)]$/, '');\n")
+  val () = _bput(out, "    const file = name.startsWith('/') ? name : null;\n")
+  val () = _bput(out, "    regions.push({ start: BigInt('0x' + lo), end: BigInt('0x' + hi), file: file || (f[1].indexOf('x') >= 0 ? '(anonymous executable memory)' : null) });\n")
+  val () = _bput(out, "    if (file && BigInt('0x' + f[2]) === 0n && (!bases.has(file) || BigInt('0x' + lo) < BigInt('0x' + bases.get(file)))) bases.set(file, lo);\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return { exeBase: bases.get(exe) || null, modules: [...bases].map(([file, base]) => ({ path: file, base })), regions };\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const locate = (line, maps) => {\n")
+  val () = _bput(out, "  const found = /^#[0-9]+ +(0x[0-9a-f]+)/.exec(line); const frame = { text: line };\n")
+  val () = _bput(out, "  if (!found || !maps) return frame;\n")
+  val () = _bput(out, "  frame.pc = found[1];\n")
+  val () = _bput(out, "  const pc = BigInt(found[1]);\n")
+  val () = _bput(out, "  const region = maps.regions.find((r) => pc >= r.start && pc < r.end);\n")
+  val () = _bput(out, "  frame.module = region ? region.file : null;\n")
+  val () = _bput(out, "  const module = region && region.file && maps.modules.find((m) => m.path === region.file);\n")
+  val () = _bput(out, "  if (module) frame.offset = '0x' + (pc - BigInt('0x' + module.base)).toString(16);\n")
+  val () = _bput(out, "  return frame;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const parseGdb = (input, pid, maps) => {\n")
+  val () = _bput(out, "  const threads = []; let current = null;\n")
+  val () = _bput(out, "  for (const line of text(input).split(NL)) {\n")
+  val () = _bput(out, "    if (line.startsWith('Thread ') && line.trimEnd().endsWith('):')) {\n")
+  val () = _bput(out, "      const lwp = /LWP ([0-9]+)/.exec(line); const first = line.indexOf(QUOTE); const last = line.lastIndexOf(QUOTE);\n")
+  val () = _bput(out, "      current = { number: Number(line.slice(7, line.indexOf(' ', 7))), lwp: lwp ? Number(lwp[1]) : null, name: first >= 0 && last > first ? line.slice(first + 1, last) : null, frames: [] };\n")
+  val () = _bput(out, "      threads.push(current);\n")
+  val () = _bput(out, "    } else if (current && /^#[0-9]+ /.test(line)) current.frames.push(locate(line.trim(), maps));\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return { threads, mainThread: threads.find((t) => t.lwp === pid) || null };\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const FRAME_LINE = /^(#0 |0x[0-9a-f]+: )/m;\n")
+  val () = _bput(out, "const parseCgroup = (input) => { const line = text(input).split(NL).find((l) => l.startsWith('0::')); return line ? line.slice(3).trim() : null; };\n")
+  val () = _bput(out, "const readSmall = (file) => { try { return fs.readFileSync(file, 'utf8').slice(0, READ_MOST).trim(); } catch (e) { return 'not available: ' + String((e && e.code) || e); } };\n")
+  val () = _bput(out, "const CGROUP_FILES = ['memory.events', 'memory.current', 'memory.max', 'cpu.stat', 'cgroup.freeze'];\n")
+  val () = _bput(out, "const cgroupEvidence = (pid, roots = {}) => {\n")
+  val () = _bput(out, "  const where = parseCgroup(readSmall(path.join(roots.proc || '/proc', String(pid), 'cgroup')));\n")
+  val () = _bput(out, "  if (!where) return { pid, cgroup: 'not available: no cgroup v2 line in /proc/' + pid + '/cgroup' };\n")
+  val () = _bput(out, "  const dir = path.join(roots.cgroup || '/sys/fs/cgroup', where); const files = {};\n")
+  val () = _bput(out, "  for (const name of CGROUP_FILES) files[name] = readSmall(path.join(dir, name));\n")
+  val () = _bput(out, "  return { pid, path: where, files };\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const LOG_PATTERN = /out of memory|oom-kill|oom_reaper|killed process|hung task|blocked for more than|segfault|general protection|call trace|bug:|soft lockup/i;\n")
+  val () = _bput(out, "const parseKernelLog = (input) => { const matched = text(input).split(NL).filter((l) => LOG_PATTERN.test(l)); return { lines: matched.slice(-LOG_LINES), matched: matched.length }; };\n")
+  val () = _bput(out, "const kernelLog = async () => {\n")
+  val () = _bput(out, "  const dmesg = find('dmesg');\n")
+  val () = _bput(out, "  if (!dmesg) return 'not available: dmesg is not installed';\n")
+  val () = _bput(out, "  const out = await runRoot([dmesg], HELPER_MS);\n")
+  val () = _bput(out, "  return out.ok ? parseKernelLog(out.stdout) : unavailable(out, 'dmesg gave no output');\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const cpuOver = (before, after, ms) => after.map((p) => { const e = before.find((o) => o.id === p.id); return { pid: p.id, type: p.type, cpuSeconds: e ? Number((p.cpuTime - e.cpuTime).toFixed(3)) : null, overSeconds: ms / 1000 }; });\n")
+  val () = _bput(out, "const frozenOf = (processes) => {\n")
+  val () = _bput(out, "  const renderers = processes.filter((p) => p.type === 'renderer' && p.cpuSeconds !== null);\n")
+  val () = _bput(out, "  return { renderers, busy: renderers.filter((p) => p.cpuSeconds >= FROZEN_CPU_S) };\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const processCpu = async (browser) => {\n")
+  val () = _bput(out, "  let session;\n")
+  val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    session = (await within(browser.newBrowserCDPSession(), CMD_MS)).value;\n")
+  val () = _bput(out, "    if (!session) return 'not available: no DevTools session of the browser';\n")
+  val () = _bput(out, "    const read = async () => { const r = await within(session.send('SystemInfo.getProcessInfo'), CMD_MS); return r.value ? r.value.processInfo : null; };\n")
+  val () = _bput(out, "    const before = await read(); await pause(CPU_WINDOW_MS); const after = await read();\n")
+  val () = _bput(out, "    if (!before || !after) return 'not available: SystemInfo.getProcessInfo did not answer';\n")
+  val () = _bput(out, "    return cpuOver(before, after, CPU_WINDOW_MS);\n")
+  val () = _bput(out, "  } catch (e) { return 'not available: ' + why(e); } finally { if (session) session.detach().catch(() => {}); }\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const kernelTasks = async (pid) => {\n")
+  val () = _bput(out, "  let tids = [];\n")
+  val () = _bput(out, "  try { tids = fs.readdirSync('/proc/' + pid + '/task'); } catch (e) { return 'not available: ' + String((e && e.code) || e); }\n")
+  val () = _bput(out, "  const read = (tid, file) => { try { return fs.readFileSync('/proc/' + pid + '/task/' + tid + '/' + file, 'utf8').trim(); } catch (e) { return '(' + ((e && e.code) || e) + ')'; } };\n")
+  val () = _bput(out, "  const tasks = tids.map((tid) => { const stat = read(tid, 'stat'); return { tid: Number(tid), comm: read(tid, 'comm'), state: stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3), wchan: read(tid, 'wchan'), syscall: read(tid, 'syscall'), kernelStack: read(tid, 'stack') }; });\n")
+  val () = _bput(out, "  const denied = tasks.filter((t) => /^[(](EACCES|EPERM)/.test(t.kernelStack));\n")
+  val () = _bput(out, "  if (denied.length) {\n")
+  val () = _bput(out, "    const tail = find('tail');\n")
+  val () = _bput(out, "    const out = tail ? await runRoot([tail, '-v', '-n', '+1', ...denied.map((t) => '/proc/' + pid + '/task/' + t.tid + '/stack')], HELPER_MS) : null;\n")
+  val () = _bput(out, "    for (const t of denied) {\n")
+  val () = _bput(out, "      const block = out && out.stdout.split('==> ').find((b) => b.startsWith('/proc/' + pid + '/task/' + t.tid + '/stack <=='));\n")
+  val () = _bput(out, "      t.kernelStack = block ? block.slice(block.indexOf(NL) + 1).trim() : (out ? unavailable(out, 'not read') : 'not available: tail is not installed');\n")
+  val () = _bput(out, "    }\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return tasks;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const quietRanges = (pid) => {\n")
+  val () = _bput(out, "  const ranges = []; let current = null;\n")
+  val () = _bput(out, "  let input = '';\n")
+  val () = _bput(out, "  try { input = fs.readFileSync('/proc/' + pid + '/smaps', 'utf8'); } catch (e) { return ranges; }\n")
+  val () = _bput(out, "  for (const line of input.split(NL)) {\n")
+  val () = _bput(out, "    const head = /^([0-9a-f]+)-([0-9a-f]+) [^ ]+ /.exec(line);\n")
+  val () = _bput(out, "    if (head) current = { start: BigInt('0x' + head[1]), end: BigInt('0x' + head[2]) };\n")
+  val () = _bput(out, "    else if (current && line.startsWith('Rss:')) { if (/^Rss: +0 kB/.test(line) && current.end - current.start >= BigInt(QUIET_MIN_BYTES)) ranges.push(current); current = null; }\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return ranges.slice(0, QUIET_MOST);\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const gdbStacks = async (gdb, pid, maps, corePath) => {\n")
+  val () = _bput(out, "  const prlimit = corePath ? find('prlimit') : null;\n")
+  val () = _bput(out, "  const core = prlimit ? corePath : null;\n")
+  val () = _bput(out, "  const args = [gdb, '-batch', '-nx', '-q', '-iex', 'set auto-load off', '-iex', 'set debuginfod enabled off', '-iex', 'set pagination off', '-iex', 'set confirm off',\n")
+  val () = _bput(out, "    '-iex', 'set print frame-info location-and-address', '-ex', 'info threads', '-ex', 'thread apply all bt ' + FRAMES,\n")
+  val () = _bput(out, "    ...(core ? ['-ex', 'set scheduler-locking on'] : []),\n")
+  val () = _bput(out, "    ...(core ? quietRanges(pid).flatMap((r) => ['-ex', 'call (int)madvise(' + r.start + 'UL, ' + (r.end - r.start) + 'UL, 16)']) : []),\n")
+  val () = _bput(out, "    ...(core ? ['-ex', 'generate-core-file ' + core] : []), '-p', String(pid)];\n")
+  val () = _bput(out, "  const out = await runRoot(core ? [prlimit, '--fsize=' + CORE_MAX_BYTES, '--', ...args] : args, GDB_MS);\n")
+  val () = _bput(out, "  if (!out.ok) { try { process.kill(pid, 'SIGCONT'); } catch (e) { await runRoot(['kill', '-CONT', String(pid)], HELPER_MS); } }\n")
+  val () = _bput(out, "  const parsed = parseGdb(out.stdout, pid, maps);\n")
+  val () = _bput(out, "  const frames = parsed.mainThread ? parsed.mainThread.frames.length : 0;\n")
+  val () = _bput(out, "  let coreNote = prlimit ? 'not available: gdb did not write the core' : 'not available: prlimit is not installed (the core is bounded by it)';\n")
+  val () = _bput(out, "  const callsFailed = (out.stderr.match(/Evaluation of the expression containing the function/g) || []).length;\n")
+  val () = _bput(out, "  if (core && callsFailed) coreNote = 'not available: ' + callsFailed + ' of the calls that leave the empty reservations out of the dump failed (a stopped process cannot run a call), so the dump would be the whole address space and the file is removed';\n")
+  val () = _bput(out, "  else if (core && out.stdout.indexOf('Saved corefile') >= 0) {\n")
+  val () = _bput(out, "    try {\n")
+  val () = _bput(out, "      const bytes = fs.statSync(core).size; const magic = Buffer.alloc(4); const fd = fs.openSync(core, 'r'); try { fs.readSync(fd, magic, 0, 4, 0); } finally { fs.closeSync(fd); }\n")
+  val () = _bput(out, "      coreNote = bytes <= CORE_MAX_BYTES && magic.toString('latin1') === String.fromCharCode(127) + 'ELF' ? { file: core, bytes } : 'not available: the file gdb wrote is not a core of at most ' + CORE_MAX_BYTES + ' bytes';\n")
+  val () = _bput(out, "    } catch (e) { coreNote = 'not available: ' + why(e); }\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  if (core && typeof coreNote === 'string') { try { fs.unlinkSync(core); } catch (e) { /* none was written */ } }\n")
+  val () = _bput(out, "  return { ok: frames > 0, exitCode: out.code, timedOut: out.timedOut, ms: out.ms, stderr: clip(out.stderr, 2000), threadCount: parsed.threads.length, mainThread: parsed.mainThread, threads: parsed.threads, core: coreNote };\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const fallbackStacks = async (pid) => {\n")
+  val () = _bput(out, "  const tried = [];\n")
+  val () = _bput(out, "  for (const [tool, args] of [['eu-stack', ['-p', String(pid), '-m', '-n', String(FRAMES)]], ['pstack', [String(pid)]]]) {\n")
+  val () = _bput(out, "    const file = find(tool);\n")
+  val () = _bput(out, "    if (!file) { tried.push({ tool, stacks: 'not available: ' + tool + ' is not installed' }); continue; }\n")
+  val () = _bput(out, "    const out = await runRoot([file, ...args], FALLBACK_MS);\n")
+  val () = _bput(out, "    const ok = FRAME_LINE.test(out.stdout);\n")
+  val () = _bput(out, "    tried.push({ tool, ok, exitCode: out.code, text: ok ? clip(out.stdout, 100000) : unavailable(out, tool + ' printed no frames') });\n")
+  val () = _bput(out, "    if (ok) break;\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  return tried;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const stacksOf = async (pid, corePath, useGdb) => {\n")
+  val () = _bput(out, "  const result = { pid };\n")
+  val () = _bput(out, "  let exe = null;\n")
+  val () = _bput(out, "  try { exe = fs.readlinkSync('/proc/' + pid + '/exe').replace(/ [(]deleted[)]$/, ''); } catch (e) { result.exe = 'not available: ' + String((e && e.code) || e); }\n")
+  val () = _bput(out, "  let maps = null;\n")
+  val () = _bput(out, "  if (exe) {\n")
+  val () = _bput(out, "    result.exe = exe;\n")
+  val () = _bput(out, "    try { maps = parseMaps(fs.readFileSync('/proc/' + pid + '/maps', 'utf8'), exe); result.maps = { exeBase: maps.exeBase, modules: maps.modules }; } catch (e) { result.maps = 'not available: ' + String((e && e.code) || e); }\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  result.cgroup = cgroupEvidence(pid);\n")
+  val () = _bput(out, "  if (useGdb) result.kernel = await kernelTasks(pid);\n")
+  val () = _bput(out, "  const gdb = useGdb ? find('gdb') : null;\n")
+  val () = _bput(out, "  if (gdb) result.gdb = await gdbStacks(gdb, pid, maps, corePath);\n")
+  val () = _bput(out, "  else result.gdb = useGdb ? 'not available: gdb is not installed' : 'not used: gdb is for the renderers';\n")
+  val () = _bput(out, "  if (!(result.gdb && result.gdb.ok)) result.fallback = await fallbackStacks(pid);\n")
+  val () = _bput(out, "  return result;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const nativeEvidence = async (browser, coreBase) => {\n")
+  val () = _bput(out, "  const out = { note: 'taken when the page does not answer: every renderer of the browser idle over 1 s is taken as frozen; stacks by gdb, else eu-stack, else pstack; a part the machine lacks reads not available' };\n")
+  val () = _bput(out, "  const processes = await processCpu(browser);\n")
+  val () = _bput(out, "  out.processes = processes;\n")
+  val () = _bput(out, "  if (!Array.isArray(processes)) { out.stacks = processes; return out; }\n")
+  val () = _bput(out, "  const { renderers, busy } = frozenOf(processes);\n")
+  val () = _bput(out, "  out.frozenBelowCpuSeconds = FROZEN_CPU_S;\n")
+  val () = _bput(out, "  if (busy.length) out.stacks = 'not taken: renderer ' + busy.map((p) => p.pid + ' used ' + p.cpuSeconds + ' s of CPU').join(', ') + ' over 1 s, so the page is presumed busy, not frozen';\n")
+  val () = _bput(out, "  else if (!renderers.length) out.stacks = 'not available: the browser reported no renderer';\n")
+  val () = _bput(out, "  else {\n")
+  val () = _bput(out, "    out.renderers = await Promise.all(renderers.slice(0, MOST_RENDERERS).map((p) => stacksOf(p.pid, coreBase + '-' + p.pid + '.core', true).catch((e) => ({ pid: p.pid, error: why(e) }))));\n")
+  val () = _bput(out, "    out.others = await Promise.all(processes.filter((p) => p.type !== 'renderer').slice(0, MOST_OTHERS).map((p) => stacksOf(p.pid, null, false).catch((e) => ({ pid: p.pid, error: why(e) }))));\n")
+  val () = _bput(out, "  }\n")
+  val () = _bput(out, "  out.kernelLog = await kernelLog();\n")
+  val () = _bput(out, "  return out;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "module.exports = { stacksOf, run, rooted, parseMaps, parseGdb, parseCgroup, cgroupEvidence, parseKernelLog, cpuOver, frozenOf, locate };\n")
   val () = _bput(out, "const watch = (browser) => {\n")
   val () = _bput(out, "  const chromium = browser.browserType().name() === 'chromium';\n")
   val () = _bput(out, "  const pages = new Map(); const started = new Map(); const samples = [];\n")
@@ -1401,7 +1840,12 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    let url = ''; try { url = page.url(); } catch (e) { url = 'not available: ' + why(e); }\n")
   val () = _bput(out, "    const debug = !armed.session ? 'not armed (the pause says why)' : armed.timed ? 'off from the page creation (a test tagged ' + TIMED_TAG + ', bats-lang/pwa#377), enabled for this capture' : armed.debugging ? 'on before newPage returned the page (bats-lang/pwa#400)' : armed.withdrawn ? 'off since an earlier capture withdrew its pause, enabled for this capture' : 'off: a page the test did not get from newPage (a popup, or one the scan found), enabled for this capture';\n")
   val () = _bput(out, "    const found = await stacks(armed);\n")
-  val () = _bput(out, "    write(info, { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, debugger: debug, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } }, reason);\n")
+  val () = _bput(out, "    const base = evidenceBase(info); const file = base + '.json';\n")
+  val () = _bput(out, "    const body = { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, debugger: debug, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } };\n")
+  val () = _bput(out, "    write(file, body, reason);\n")
+  val () = _bput(out, "    const answers = kind === 'answer' ? false : (await within(page.evaluate(() => 1), CMD_MS)).answered;\n")
+  val () = _bput(out, "    body.native = answers ? 'not taken: the page answers an evaluate' : await nativeEvidence(browser, base).catch((e) => 'not available: ' + why(e));\n")
+  val () = _bput(out, "    write(file, body, null);\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const probe = async (page, entry) => {\n")
   val () = _bput(out, "    while (!stopped && !page.isClosed()) {\n")
@@ -1731,6 +2175,7 @@ in
       in _say_s("gen-pwa test: the project has no Playwright (node_modules/playwright-core): npm install\n") end)
   val status = (if ~ready then 1
     else let
+      val () = _say(prerequisite_lines(_machine()))
       val workers = _workers(_slots())
     in
       if _user_chooses() then (if _said("tests as given", _run(AsGiven(), workers)) then 0 else 1)
@@ -1993,4 +2438,59 @@ fn test_lock_unsupported_refused (): bool = let
   val r = _lock_refused(s)
   val () = _unlock(s)
 in r end
+
+(* ---- the prerequisites of the native stacks (bats-lang/pwa#231): the lines of each machine;
+   the machine itself is read by check.sh's runs ---- *)
+
+(* The lines are, in order, those of the reasons that are not empty *)
+fn _lines_are {a,b,c:nat} (found: machine, first: string a, second: string b, third: string c): bool = let
+  fn put {sn:nat} (out: !$B.builder_v >> $B.builder_v, reason: string sn): void =
+    if string1_length(reason) > 0 then let
+      val () = _bput(out, "gen-pwa test: native stacks of a frozen renderer: not available: ")
+    in _bput(out, reason) end
+    else ()
+  var want : $B.builder_v = $B.create()
+  val () = put(want, first)
+  val () = put(want, second)
+  val () = put(want, third)
+  val @(array, size) = $B.to_arr(want)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val @(said_array, said_size) = $B.to_arr(prerequisite_lines(found))
+  val @(said_frozen, said_view) = $A.freeze<byte>(said_array)
+  fun same {l,m:agz}{i:nat} .<max(524288 - i, 0)>.
+    (one: !$A.borrow(byte, l, 524288), other: !$A.borrow(byte, m, 524288), i: int i, k: int): bool =
+    if i >= k then true
+    else if i >= 524288 then true
+    else if byte2int0($A.read<byte>(one, i)) <> byte2int0($A.read<byte>(other, i)) then false
+    else same(one, other, i + 1, k)
+  val equal = (size = said_size && same(view, said_view, 0, size)): bool
+  val () = $A.drop<byte>(said_frozen, said_view)
+  val () = $A.free<byte>($A.thaw<byte>(said_frozen))
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in equal end
+
+#define SCOPE_1 "ptrace_scope is 1, so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\n"
+#define SCOPE_2 "ptrace_scope is 2, so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\n"
+
+fn test_prerequisites_all_there (): bool =
+  _lines_are(LinuxMachine(StackToolInstalled(), SudoWithoutPassword(), 0, KernelLogReadable()), "", "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), RunsAsRoot(), 0, KernelLogReadable()), "", "", "")
+fn test_prerequisites_not_linux (): bool = _lines_are(OtherSystem(), LACKS_LINUX, "", "")
+fn test_prerequisites_no_stack_tool (): bool =
+  _lines_are(LinuxMachine(NoStackTool(), RunsAsRoot(), 0, KernelLogReadable()), LACKS_STACK_TOOL, "", "")
+fn test_prerequisites_no_timeout (): bool =
+  _lines_are(LinuxWithoutTimeout(StackToolInstalled()), LACKS_TIMEOUT, "", "")
+  && _lines_are(LinuxWithoutTimeout(NoStackTool()), LACKS_STACK_TOOL, LACKS_TIMEOUT, "")
+(* root and sudo attach whatever ptrace_scope is; a kernel with none (below 0) restricts nothing *)
+fn test_prerequisites_ptrace_scope (): bool =
+  _lines_are(LinuxMachine(StackToolInstalled(), RunsAsRoot(), 1, KernelLogReadable()), "", "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), SudoWithoutPassword(), 1, KernelLogReadable()), "", "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 1, KernelLogReadable()), LACKS_SUDO, SCOPE_1, "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 2, KernelLogReadable()), LACKS_SUDO, SCOPE_2, "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 0, KernelLogReadable()), LACKS_SUDO, "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), ~1, KernelLogReadable()), LACKS_SUDO, "", "")
+fn test_prerequisites_kernel_log (): bool =
+  _lines_are(LinuxMachine(StackToolInstalled(), RunsAsRoot(), 0, NoDmesg()), LACKS_DMESG, "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 1, KernelLogRefused()), LACKS_SUDO, SCOPE_1, LACKS_KERNEL_LOG)
 end
