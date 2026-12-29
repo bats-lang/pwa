@@ -1,0 +1,13 @@
+name: c
+on: push
+# a comment at the level of a job
+jobs:
+  limited:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: true
+  calls:
+    uses: ./.github/workflows/limited.yml
+env:
+  A: b

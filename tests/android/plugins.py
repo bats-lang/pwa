@@ -20,9 +20,11 @@ def body(function):
     return source.split("implement %s (p) =" % function, 1)[1].split("implement", 1)[0]
 
 
-def column(function):
-    """The constructor -> string map of the table's function."""
-    return dict(re.findall(r'\|\s*(Plugin\w+)\(\)\s*=>\s*"([^"]+)"', body(function)))
+def packages_of():
+    """The constructor -> npm package map: the second text of each row of
+    the table's _plugin_texts (its name and its package, bridge#344)."""
+    texts = source.split("fn _plugin_texts", 1)[1].split("implement", 1)[0]
+    return dict(re.findall(r'\|\s*(Plugin\w+)\(\)\s*=>\s*@\("[^"]+",\s*"([^"]+)"\)', texts))
 
 
 def sources():
@@ -40,7 +42,7 @@ def sources():
 
 
 origins = dict(re.findall(r'\|\s*(Plugin\w+)\(\)\s*=>\s*(CapacitorCore|Package)\(\)', body("plugin_origin")))
-packages, versions = column("plugin_package"), sources()
+packages, versions = packages_of(), sources()
 assert packages and packages.keys() == versions.keys() == origins.keys(), "bridge's table could not be read"
 # a plugin Capacitor's Android runtime has is no dependency of its own
 expected = {packages[p]: versions[p] for p in packages if origins[p] == "Package"}

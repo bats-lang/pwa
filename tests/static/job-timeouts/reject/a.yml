@@ -1,0 +1,12 @@
+name: a
+on: push
+jobs:
+  limited:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: true
+  unlimited:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: true

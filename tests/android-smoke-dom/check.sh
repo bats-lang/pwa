@@ -40,6 +40,13 @@
 #      with no value (undefined, an object with no JSON form) or no result object keeps the
 #      outcome as text in dom.html and in the failure line, and nothing raises (the KeyError
 #      'value' of quire run 46355271665).
+#  12. (pwa#357) the app is launched only after user 0's user-completed event, which
+#      system_server reports five seconds after the unlock and which relaunches an app launched
+#      before it (quire run 47175876643: the first activity destroyed and created again 0.7 s
+#      after the event, the page's triggerEvent error): the script asks the system log (the
+#      stand-in answers nothing for three polls, then the line) until the line of user 0 is
+#      there and only then installs; a line of another user (user 10) or none ends the script
+#      with its own message and no install, no launch.
 # usage: tests/android-smoke-dom/check.sh <smoke-test.sh>
 set -eu
 # the wait of shown(), two minutes in a run, seconds here
@@ -72,6 +79,11 @@ case "$*" in
     polls=$(cat "$STUB_POLLS" 2>/dev/null || echo 0)
     echo $((polls + 1)) > "$STUB_POLLS"
     if [ "$polls" -lt "${STUB_LOCKED_POLLS:-0}" ]; then echo RUNNING_LOCKED; else echo RUNNING_UNLOCKED; fi ;;
+  "logcat -d -b system -s SystemServiceManager:I")
+    # STUB_EVENT_POLLS answers nothing, then the user-completed line of user STUB_EVENT_USER (CRLF, as adb gives it)
+    seen=$(cat "$STUB_LOG.event" 2>/dev/null || echo 0)
+    echo $((seen + 1)) > "$STUB_LOG.event"
+    if [ "$seen" -ge "${STUB_EVENT_POLLS:-0}" ]; then printf 'I SystemServiceManager: Calling onCompletedEventUser %s\r\n' "${STUB_EVENT_USER:-0}"; fi ;;
   "shell cat /sdcard/ui.xml") cat "$STUB_UI" ;;
   "shell settings put system font_scale "*) echo "${6}" > "$STUB_SCALE" ;;
   "shell pidof "*) echo 4242 ;;
@@ -125,7 +137,7 @@ run() {
   echo "$status" > "$TMP/$name.status"
 }
 
-# SMOKE_CASE=<name> runs one of the probe cases of 9 alone (a few seconds), for the injections
+# SMOKE_CASE=<name> runs one of the probe cases of 9 (and case 12, completed) alone (a few seconds), for the injections
 # of the script that show each fails when its class occurs (pwa#205)
 want() { [ -z "${SMOKE_CASE:-}" ] || [ "$SMOKE_CASE" = "$1" ]; }
 if [ -z "${SMOKE_CASE:-}" ]; then
@@ -476,5 +488,33 @@ outcome exception 'DevTools answered with an exception: text "Uncaught", descrip
 outcome novalue 'DevTools answered with no value: type "undefined", description null'
 outcome objectvalue 'DevTools answered with no value: type "object", description "Window"'
 outcome noresultobject 'DevTools answered with no result object: {}'
+fi
+if want completed; then
+# 12. (pwa#357) the launch waits for the user-completed event of user 0
+EVENT_POLL='^adb logcat -d -b system -s SystemServiceManager:I$'
+STUB_EVENT_POLLS=3 run completed ok screen-with-text.xml unix-with-socket "BATS PWA"
+[ "$(cat "$TMP/completed.status")" = 0 ] || fail "the script failed once the event came" "$TMP/completed.out"
+[ "$(grep -c "$EVENT_POLL" "$TMP/completed.log")" = 4 ] ||
+  fail "the system log was not asked until the event was in it (four answers)" "$TMP/completed.log"
+[ "$(grep -n "$EVENT_POLL" "$TMP/completed.log" | tail -1 | cut -d: -f1)" -lt \
+  "$(grep -n '^adb install' "$TMP/completed.log" | head -1 | cut -d: -f1)" ] ||
+  fail "the app was installed before the user-completed event" "$TMP/completed.log"
+[ "$(grep -n "$EVENT_POLL" "$TMP/completed.log" | tail -1 | cut -d: -f1)" -lt \
+  "$(grep -n '^adb shell monkey' "$TMP/completed.log" | head -1 | cut -d: -f1)" ] ||
+  fail "the app was launched before the user-completed event" "$TMP/completed.log"
+# the line of another user is not the event of user 0, and no line ends the script: no install, no launch
+for never in "STUB_EVENT_USER=10 STUB_EVENT_POLLS=0" "STUB_EVENT_POLLS=1000000"; do
+  : > "$TMP/never.log"; rm -f "$TMP/never.log.event" "$TMP/never.polls"; status=0
+  env $never PATH="$TMP/bin:$PATH" STUB_LOG="$TMP/never.log" STUB_UI="$TMP/screen-with-text.xml" STUB_UNIX="$TMP/unix-with-socket" \
+    STUB_PORTFILE="$TMP/port" STUB_SCALE="$TMP/scale" STUB_POLLS="$TMP/never.polls" \
+    timeout 10 sh "$SCRIPT" "$TMP/apk.apk" "BATS PWA" "$TMP/never" < /dev/null > "$TMP/never.out" 2>&1 || status=$?
+  [ "$status" = 1 ] || fail "the script went on without the event of user 0 ($never, status $status)" "$TMP/never.out"
+  grep -q '^No user-completed event of user 0 in the system log after two minutes' "$TMP/never.out" ||
+    fail "no message for a missing event ($never)" "$TMP/never.out"
+  [ "$(grep -c "$EVENT_POLL" "$TMP/never.log")" = 60 ] || fail "the system log was not asked 60 times ($never)" "$TMP/never.log"
+  if grep -q -E '^adb (install|shell monkey)' "$TMP/never.log"; then fail "the app was installed or launched without the event ($never)" "$TMP/never.log"; fi
+  echo "case 12: $never: status $status, $(grep -c "$EVENT_POLL" "$TMP/never.log") polls, nothing installed"
+done
+echo "case 12: the event after three empty answers: $(grep -c "$EVENT_POLL" "$TMP/completed.log") polls, then the install and the launch"
 fi
 if [ -z "${SMOKE_CASE:-}" ]; then echo "OK: the page's DOM is kept when the text never shows, and the font scale reaches the page"; else echo "OK: case $SMOKE_CASE"; fi

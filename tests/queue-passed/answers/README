@@ -17,3 +17,12 @@ pull-request-run.json head_sha=ef2543d1d71064fe2264a6770ec9c9f13e8cd6f7&per_page
                      no event filter: the same workflow file and sha, event pull_request, success
 other-sha.json       event=merge_group&per_page=30  (no sha filter: the newest 30 queue runs, several passed,
                      none of them on ef2543d1...)
+
+The pull request's cases (pwa#416), read from bats-lang/quire on 2026-12-18 the same way:
+
+dispatch-passed.json event=workflow_dispatch&head_sha=bceb80858a9cd0955268f51f8046903e52eefb48&per_page=20
+                     check.yml dispatched on quire#1484's head (run 50268757261, success)
+dispatch-failure.json event=workflow_dispatch&head_sha=8470d385ba178822a7d60d5dec4410b3dd1b0a7f&per_page=20
+                     check.yml dispatched (run 50207174159, failure)
+dispatch-other-workflow.json event=workflow_dispatch&head_sha=d4fed7d641b7d9782b1c58b56d0afeb19ac26b84&per_page=20
+                     relock.yml dispatched (run 49104006810, success), no check.yml run

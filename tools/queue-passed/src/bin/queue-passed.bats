@@ -1,6 +1,9 @@
 (* queue-passed -- decides whether a push run to main may skip the tests
    because the merge queue already passed the very same commit
-   (bats-lang/pwa#215). CI tooling for the queue-passed action: nothing here
+   (bats-lang/pwa#215), and whether a pull request's run may skip them
+   because a workflow_dispatch run of the same workflow passed its head
+   (bats-lang/pwa#416: a draft is checked by a dispatch, and undrafting it
+   would run the same commit again). CI tooling for the queue-passed action: nothing here
    belongs to what pwa generates or to what the app runs. Area keyword:
    queue-passed (.claude/rules/queue-passed.md).
 
@@ -10,7 +13,8 @@
    (github.sha), <workflow-ref> the workflow it runs (github.workflow_ref:
    owner/repo/.github/workflows/check.yml@refs/heads/main) and <runs-file> the
    answer of GitHub's "list workflow runs for a repository" (gh api
-   repos/OWNER/REPO/actions/runs?event=merge_group&head_sha=SHA), a file.
+   repos/OWNER/REPO/actions/runs?event=merge_group&head_sha=SHA for a push,
+   event=workflow_dispatch for a pull request, whose SHA is its head), a file.
 
    It prints, on stdout, the lines the action appends to GITHUB_OUTPUT:
 
@@ -22,11 +26,12 @@
    all of these hold, and a run of everything is the answer to every other case,
    an unreadable file included:
 
-   1. <event> is exactly push (a schedule, a workflow_dispatch, a pull_request
-      and a merge_group run never skip: the nightly cold check of main is the
-      check that depends on nothing earlier);
+   1. <event> is exactly push or exactly pull_request (a schedule, a
+      workflow_dispatch and a merge_group run never skip: the nightly cold
+      check of main is the check that depends on nothing earlier);
    2. <sha> is 40 lower case hex digits;
-   3. the answer holds a run whose event is merge_group, whose head_sha is
+   3. the answer holds a run whose event is merge_group (for a push) or
+      workflow_dispatch (for a pull_request), whose head_sha is
       <sha>, whose path is the workflow file of <workflow-ref> (the text
       between its second slash and its @) and whose conclusion is success.
       Each of the four is read from the run itself, so the answer's own
@@ -232,6 +237,12 @@ in same end
    The runs
    ============================================================ *)
 
+(* The event of the run that passed, as the asking run's event wants it: a push
+   relies on a merge_group run, a pull request on a workflow_dispatch run of its
+   head (pwa#416, keyword: queue-passed) *)
+fn _wanted_event (dispatch: bool): $B.builder_v =
+  if dispatch then _builder_of("workflow_dispatch") else _builder_of("merge_group")
+
 (* The arguments' bytes [start, stop) as a builder *)
 fn _range_text {l:agz}{start:nat}{stop:int | start <= stop; stop <= 4096}
   (arguments: !$A.borrow(byte, l, 4096), start: int start, stop: int stop): $B.builder_v = let
@@ -248,28 +259,28 @@ fun _run_entries {size:nat}{l:agz}
   {path_start:nat}{path_stop:int | path_start <= path_stop; path_stop <= 4096} .<size>.
   (entries: $J.json_entries(size), arguments: !$A.borrow(byte, l, 4096),
    sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop,
-   is_event: bool, is_sha: bool, is_path: bool, is_success: bool, url: $B.builder_v)
+   dispatch: bool, is_event: bool, is_sha: bool, is_path: bool, is_success: bool, url: $B.builder_v)
   : @(bool, $B.builder_v) =
   case+ entries of
   | ~$J.json_entries_nil() => @(is_event && is_sha && is_path && is_success, url)
   | ~$J.json_entries_cons(key, key_length, value, rest) => let
       val member = _member(key, key_length)
     in
-      if member = 1 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop,
-        _text_is(value, _builder_of("merge_group")), is_sha, is_path, is_success, url)
-      else if member = 2 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop,
+      if member = 1 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
+        _text_is(value, _wanted_event(dispatch)), is_sha, is_path, is_success, url)
+      else if member = 2 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
         is_event, _text_is(value, _range_text(arguments, sha_start, sha_stop)), is_path, is_success, url)
-      else if member = 3 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop,
+      else if member = 3 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
         is_event, is_sha, _text_is(value, _range_text(arguments, path_start, path_stop)), is_success, url)
-      else if member = 4 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop,
+      else if member = 4 then _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
         is_event, is_sha, is_path, _text_is(value, _builder_of("success")), url)
       else if member = 5 then let
         val () = $B.builder_free(url)
-      in _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop,
+      in _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
         is_event, is_sha, is_path, is_success, _text_of(value)) end
       else let
         val () = $J.json_free(value)
-      in _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop,
+      in _run_entries(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
         is_event, is_sha, is_path, is_success, url) end
     end
 
@@ -278,10 +289,11 @@ fn _run {l:agz}
   {sha_start:nat}{sha_stop:int | sha_start <= sha_stop; sha_stop <= 4096}
   {path_start:nat}{path_stop:int | path_start <= path_stop; path_stop <= 4096}
   (value: $J.json_v, arguments: !$A.borrow(byte, l, 4096),
-   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop)
+   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop,
+   dispatch: bool)
   : @(bool, $B.builder_v) =
   case+ _shape(value) of
-  | ~shape_object(entries) => _run_entries(entries, arguments, sha_start, sha_stop, path_start, path_stop,
+  | ~shape_object(entries) => _run_entries(entries, arguments, sha_start, sha_stop, path_start, path_stop, dispatch,
       false, false, false, false, $B.create())
   | other => let
       val () = _shape_free(other)
@@ -292,19 +304,20 @@ fun _runs {size:nat}{l:agz}
   {sha_start:nat}{sha_stop:int | sha_start <= sha_stop; sha_stop <= 4096}
   {path_start:nat}{path_stop:int | path_start <= path_stop; path_stop <= 4096} .<size>.
   (items: $J.json_list(size), arguments: !$A.borrow(byte, l, 4096),
-   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop)
+   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop,
+   dispatch: bool)
   : @(bool, $B.builder_v) =
   case+ items of
   | ~$J.json_list_nil() => @(false, $B.create())
   | ~$J.json_list_cons(value, rest) => let
-      val @(passed, url) = _run(value, arguments, sha_start, sha_stop, path_start, path_stop)
+      val @(passed, url) = _run(value, arguments, sha_start, sha_stop, path_start, path_stop, dispatch)
     in
       if passed then let
         val () = $J.json_list_free(rest)
       in @(true, url) end
       else let
         val () = $B.builder_free(url)
-      in _runs(rest, arguments, sha_start, sha_stop, path_start, path_stop) end
+      in _runs(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch) end
     end
 
 (* The members of the answer: its workflow_runs array is the runs *)
@@ -312,7 +325,8 @@ fun _answer {size:nat}{l:agz}
   {sha_start:nat}{sha_stop:int | sha_start <= sha_stop; sha_stop <= 4096}
   {path_start:nat}{path_stop:int | path_start <= path_stop; path_stop <= 4096} .<size>.
   (entries: $J.json_entries(size), arguments: !$A.borrow(byte, l, 4096),
-   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop)
+   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop,
+   dispatch: bool)
   : @(bool, $B.builder_v) =
   case+ entries of
   | ~$J.json_entries_nil() => @(false, $B.create())
@@ -320,21 +334,21 @@ fun _answer {size:nat}{l:agz}
     if _key_is(key, key_length, "workflow_runs") then
       (case+ _shape(value) of
        | ~shape_array(items) => let
-           val @(passed, url) = _runs(items, arguments, sha_start, sha_stop, path_start, path_stop)
+           val @(passed, url) = _runs(items, arguments, sha_start, sha_stop, path_start, path_stop, dispatch)
          in
            if passed then let
              val () = $J.json_entries_free(rest)
            in @(true, url) end
            else let
              val () = $B.builder_free(url)
-           in _answer(rest, arguments, sha_start, sha_stop, path_start, path_stop) end
+           in _answer(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch) end
          end
        | other => let
            val () = _shape_free(other)
-         in _answer(rest, arguments, sha_start, sha_stop, path_start, path_stop) end)
+         in _answer(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch) end)
     else let
       val () = $J.json_free(value)
-    in _answer(rest, arguments, sha_start, sha_stop, path_start, path_stop) end
+    in _answer(rest, arguments, sha_start, sha_stop, path_start, path_stop, dispatch) end
 
 (* ============================================================
    The arguments and the file
@@ -452,20 +466,27 @@ fn _search {l:agz}{n:pos}{al:agz}
   {sha_start:nat}{sha_stop:int | sha_start <= sha_stop; sha_stop <= 4096}
   {path_start:nat}{path_stop:int | path_start <= path_stop; path_stop <= 4096}
   (answer: !$A.borrow(byte, l, n), size: int n, arguments: !$A.borrow(byte, al, 4096),
-   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop): void =
+   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop,
+   dispatch: bool): void =
   case+ $J.parse_text(answer, size) of
   | ~$R.err(error) => let
       val _ = $J.parse_error_pos(error)
     in _report(false, $B.create(), "the runs answer is not JSON") end
   | ~$R.ok(root) => (case+ _shape(root) of
     | ~shape_object(entries) => let
-        val @(passed, url) = _answer(entries, arguments, sha_start, sha_stop, path_start, path_stop)
+        val @(passed, url) = _answer(entries, arguments, sha_start, sha_stop, path_start, path_stop, dispatch)
       in
-        if passed then _report(true, url, "the merge queue passed this commit in the run named in run-url")
+        if passed then
+          (if dispatch then _report(true, url, "a workflow_dispatch run of this workflow passed this commit in the run named in run-url")
+           else _report(true, url, "the merge queue passed this commit in the run named in run-url"))
         else let
           val () = $B.builder_free(url)
-        in _report(false, $B.create(),
-          "no successful merge_group run of this workflow on this sha in the answer") end
+        in
+          if dispatch then _report(false, $B.create(),
+            "no successful workflow_dispatch run of this workflow on this sha in the answer")
+          else _report(false, $B.create(),
+            "no successful merge_group run of this workflow on this sha in the answer")
+        end
       end
     | other => let
         val () = _shape_free(other)
@@ -478,7 +499,8 @@ fn _decide_file {l:agz}
   {sha_start:nat}{sha_stop:int | sha_start <= sha_stop; sha_stop <= 4096}
   {path_start:nat}{path_stop:int | path_start <= path_stop; path_stop <= 4096}
   (path: $B.builder_v, arguments: !$A.borrow(byte, l, 4096),
-   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop): void = let
+   sha_start: int sha_start, sha_stop: int sha_stop, path_start: int path_start, path_stop: int path_stop,
+   dispatch: bool): void = let
   val () = _put(path, 0)
   val @(path_array, _) = $B.to_arr(path)
   val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
@@ -499,7 +521,7 @@ fn _decide_file {l:agz}
               | ~$R.err(_) => ~1): [count:int] int count
             val @(frozen, view) = $A.freeze<byte>(buffer)
             val () = (if count = file_size
-              then _search(view, file_size, arguments, sha_start, sha_stop, path_start, path_stop)
+              then _search(view, file_size, arguments, sha_start, sha_stop, path_start, path_stop, dispatch)
               else _report(false, $B.create(), "the runs answer cannot be read whole"))
             val () = $A.drop<byte>(frozen, view)
           in $A.free<byte>($A.thaw<byte>(frozen)) end)
@@ -524,13 +546,15 @@ implement main0 () = let
     in 2 end
     else let
       val @(path_start, path_stop) = _workflow_path(view, ref_start, ref_stop)
-      val () = (if ~_is(view, event_start, event_stop, "push") then
-          _report(false, $B.create(), "the event is not push: everything runs")
+      val is_push = _is(view, event_start, event_stop, "push")
+      val dispatch = _is(view, event_start, event_stop, "pull_request")
+      val () = (if ~(is_push || dispatch) then
+          _report(false, $B.create(), "the event is neither push nor pull_request: everything runs")
         else if ~_is_sha(view, sha_start, sha_stop) then
           _report(false, $B.create(), "the commit is not 40 lower case hex digits: everything runs")
         else if path_stop <= path_start then
           _report(false, $B.create(), "the workflow ref is not owner/repo/path@ref: everything runs")
-        else _decide_file(_range_text(view, file_start, file_stop), view, sha_start, sha_stop, path_start, path_stop))
+        else _decide_file(_range_text(view, file_start, file_stop), view, sha_start, sha_stop, path_start, path_stop, dispatch))
     in 0 end): int
   val () = $A.drop<byte>(frozen, view)
   val () = $A.free<byte>($A.thaw<byte>(frozen))

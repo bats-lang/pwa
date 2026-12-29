@@ -20,13 +20,13 @@
       ffmpeg (video recording only) are not checked, and Playwright
       reports a missing one when a test launches it. Nothing is
       downloaded, and a missing or older one is said with both revisions.
-   3. The workers: half the cores (Playwright's default) divided by the
-      slots, at least 1.
+   3. The workers: the cores divided by the slots, at least 1 (measured,
+      bats-lang/pwa#364, keyword: workers measured).
    4. The tests tagged @serial run alone on one worker, then the others
       on those workers; a --grep or --workers of the caller's makes it
       one run, as given.
    5. Each Playwright run is started by a keeper (node -e: Bats has no
-      sockets; the browser check in 2 reads browsers.json with node too) that serves dist/pwa on 127.0.0.1 at a port the kernel
+      sockets) that serves dist/pwa on 127.0.0.1 at a port the kernel
       picks, hands Playwright PWA_TEST_BASE_URL, and stops Playwright's
       process group, and itself with its server, when its stdin (a pipe
       from this process) closes: when gen-pwa ends, however it ends.
@@ -43,9 +43,12 @@
 #use builder as B
 #use env as E
 #use file as F
+#use json as J
 #use list as L
 #use process as P
 #use result as R
+
+staload EW = "./e2e_waits.sats"
 
 (* ============================================================
    Builders and arguments
@@ -211,7 +214,7 @@ fn _sh {sn:nat}
         val k = (case+ $F.file_read(out_fd, buf, 4096) of
           | ~$R.ok(n) => n | ~$R.err(_) => 0): int
         val () = $R.discard<int><$F.io_error>($F.file_close(out_fd))
-        val ec = (case+ $P.child_wait(child) of | ~$R.ok(n) => n | ~$R.err(_) => ~1): int
+        val ec = (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(n) => n | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1): int
         val @(fz_b, bv_b) = $A.freeze<byte>(buf)
         val () = _put_line(bv_b, 0, k, out)
         val () = $A.drop<byte>(fz_b, bv_b)
@@ -419,8 +422,7 @@ datatype browsers =
   | BrowsersReady
   | BrowsersOlder      (* only older revisions than Playwright expects *)
   | BrowsersMissing    (* the revision expected, or any older, is not there *)
-  | NoPlaywrightCore   (* the project has no playwright-core to ask *)
-  | NoNode             (* node cannot be run *)
+  | NoPlaywrightCore   (* the project has no playwright-core to read *)
 
 (* The browsers' location appended to out: PLAYWRIGHT_BROWSERS_PATH, else
    Playwright's default on macOS, else elsewhere *)
@@ -442,31 +444,11 @@ fn _browsers_dir (out: !$B.builder_v >> $B.builder_v): void = let
   val () = $A.drop<byte>(fz_d, bv_d)
 in $A.free<byte>($A.thaw<byte>(fz_d)) end
 
-(* The project's Playwright's version and the headless Chromium revision
-   it expects, then the revisions the location has, then which: 0 ready,
-   3 only older ones, 4 none (missing), 5 no playwright-core, 127 no node.
-   Read by node from playwright-core's browsers.json: nothing is run of
-   Playwright's and nothing is downloaded. *)
-#define BROWSER_CHECK "b=$1; v=$(node -e 'const p=require(\"path\"),f=require(\"fs\");try{const d=p.dirname(require.resolve(\"playwright-core/package.json\",{paths:[process.cwd()]}));const j=JSON.parse(f.readFileSync(p.join(d,\"browsers.json\"),\"utf8\"));const s=j.browsers.find(x=>x.name===\"chromium-headless-shell\");console.log(require(p.join(d,\"package.json\")).version+\" \"+s.revision)}catch(e){process.exit(5)}'); rc=$?; [ $rc = 0 ] || exit $rc; set -- $v; ver=$1; rev=$2; [ -d \"$b/chromium_headless_shell-$rev\" ] && { echo \"$ver $rev\"; exit 0; }; older=; newer=; for d in \"$b\"/chromium_headless_shell-*; do [ -d \"$d\" ] || continue; r=${d##*-}; case $r in *[!0-9]*|'') continue ;; esac; if [ \"$r\" -lt \"$rev\" ]; then older=\"$older $r\"; else newer=\"$newer $r\"; fi; done; echo \"Playwright $ver expects chromium_headless_shell-$rev; the location has:${older:- no older revision}${newer:+, newer:$newer}\"; [ -n \"$older\" ] && [ -z \"$newer\" ] && exit 3; exit 4"
-
 (* The prerequisites of the native stacks a frozen page gets (bats-lang/pwa#231):
    each missing one is said on stderr with what to install, and nothing stops
    the run. Every command here has a limit: timeout 5 around sudo, which may
    wait for a password. *)
 #define PREREQUISITES "p() { echo \"gen-pwa test: native stacks of a frozen renderer: $1\" >&2; }; have() { command -v \"$1\" >/dev/null 2>&1; }; [ \"$(uname -s)\" = Linux ] || { p 'not available: this is not Linux (no /proc, no ptrace_scope)'; exit 0; }; have gdb || have eu-stack || have pstack || p 'not available: none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)'; have timeout || { p 'not available: timeout is not installed, and it bounds each command (apt install coreutils)'; exit 0; }; if [ \"$(id -u)\" != 0 ]; then timeout 5 sudo -n true >/dev/null 2>&1 || p 'not available: passwordless sudo (the kernel stacks, dmesg and attaching to a renderer need root; add a NOPASSWD sudoers rule for this user, apt install sudo)'; s=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null); [ \"${s:-0}\" -lt 1 ] || timeout 5 sudo -n true >/dev/null 2>&1 || p \"not available: ptrace_scope is $s, so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\"; fi; have dmesg || p 'not available: dmesg is not installed (apt install util-linux)'; dmesg >/dev/null 2>&1 || timeout 5 sudo -n dmesg >/dev/null 2>&1 || p 'not available: the kernel log is not readable (kernel.dmesg_restrict; passwordless sudo or root reads it)'; exit 0"
-
-(* What the location holds, and what the check said of it *)
-fn _browsers (): @(browsers, $B.builder_v) = let
-  var dir : $B.builder_v = $B.create()
-  val () = _browsers_dir(dir)
-  var said : $B.builder_v = $B.create()
-  val rc = _sh(BROWSER_CHECK, $L.list_vt_cons(_arg(dir), $L.list_vt_nil()), said)
-  val found = (if rc = 0 then BrowsersReady()
-    else if rc = 3 then BrowsersOlder()
-    else if rc = 4 then BrowsersMissing()
-    else if rc = 5 then NoPlaywrightCore()
-    else NoNode()): browsers
-in @(found, said) end
 
 (* The prerequisites of the native stacks, said on stderr (sh's stderr is shown) *)
 fn _prerequisites (): void = let
@@ -602,10 +584,480 @@ fn version_support (v: version_read): support =
     if _at_least(major, minor, patch, release) then PlaywrightSupported()
     else PlaywrightTooOld()
 
-(* The project's Playwright's version (playwright-core's package.json,
-   found as the browsers check finds it): its text, status 5 when there is
-   none. Nothing of Playwright's is run. *)
-#define VERSION_CHECK "node -e 'const p=require(\"path\");try{console.log(require(p.join(p.dirname(require.resolve(\"playwright-core/package.json\",{paths:[process.cwd()]})),\"package.json\")).version)}catch(e){process.exit(5)}'"
+(* ============================================================
+   2b. Playwright's own files (bats-lang/pwa#393, keyword: playwright-core files)
+   ============================================================ *)
+
+(* The project's Playwright is the playwright-core the project's node would
+   resolve: node_modules/playwright-core/package.json in the working
+   directory or the nearest parent that has one (node's own search, less the
+   global folders). Its version is the `version` of that file and the
+   revision of the headless Chromium it expects is the `revision` of the
+   member of `browsers` of browsers.json named chromium-headless-shell. Both
+   files are read and parsed here: nothing is run of node's or Playwright's. *)
+
+(* A file's bytes: the parents climbed to look for it are at most 1024 (a
+   path holds 4096 bytes, so no more than 2048 can be named), and a file read
+   is at most 65536 bytes (the two are about 2 KiB and 3 KiB); a larger or
+   an empty file, or one that cannot be read, is none *)
+datavtype file_text =
+  | {l:agz}{n:pos | n <= 65536} file_text_of of ($A.arr(byte, l, n), int n)
+  | file_text_none of ()
+
+(* Whether a file exists at the path (a builder, consumed) *)
+fn _exists_at (path: $B.builder_v): bool = let
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  val found = $F.file_exists(path_borrow, 524288)
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in found end
+
+(* The file at the path (a builder, consumed) *)
+fn _file_text (path: $B.builder_v): file_text = let
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  val text = (case+ $F.file_open(path_borrow, 524288, $F.ReadOnly(), $F.OpenExisting(), 0) of
+    | ~$R.err(_) => file_text_none()
+    | ~$R.ok(fd) => let
+        val size = (case+ $F.fd_size(fd) of
+          | ~$R.ok(size) => size
+          | ~$R.err(_) => ~1): [size:int | ~1 <= size] int size
+        val found = (if size < 1 then file_text_none()
+          else if size > 65536 then file_text_none()
+          else let
+            val buffer = $A.alloc<byte>(size)
+            val count = (case+ $F.file_read(fd, buffer, size) of
+              | ~$R.ok(count) => count
+              | ~$R.err(_) => ~1): [count:int] int count
+          in
+            if count = size then file_text_of(buffer, size)
+            else let val () = $A.free<byte>(buffer) in file_text_none() end
+          end): file_text
+        val () = $R.discard<int><$F.io_error>($F.file_close(fd))
+      in found end): file_text
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in text end
+
+fun _put_ups {d:nat} .<d>. (out: !$B.builder_v >> $B.builder_v, d: int d): void =
+  if d <= 0 then ()
+  else let val () = _bput(out, "/..") in _put_ups(out, d - 1) end
+
+(* The k bytes of base, `depth` times /.., then tail *)
+fn _path_up {l:agz}{tail_size:nat}
+  (base: !$A.borrow(byte, l, 524288), k: int, depth: int, tail: string tail_size): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val () = _put_range(base, 0, k, 524288, out)
+  val () = _put_ups(out, _nat(depth))
+  val () = _bput(out, tail)
+in out end
+
+(* How many parents above base (0: base itself) have node_modules/playwright-core/package.json,
+   the nearest; ~1 when none of the `left` next do *)
+fun _core_depth {l:agz}{left:nat} .<left>.
+  (base: !$A.borrow(byte, l, 524288), k: int, depth: int, left: int left): int =
+  if left <= 0 then ~1
+  else if _exists_at(_path_up(base, k, depth, "/node_modules/playwright-core/package.json")) then depth
+  else _core_depth(base, k, depth + 1, left - 1)
+
+(* The working directory, as a path *)
+fn _here (): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val () = _bput(out, ".")
+in out end
+
+(* ---- reading the two files' JSON ---- *)
+
+(* the first length bytes of the borrow are exactly the literal *)
+fn _literal_equal {l:agz}{capacity:pos}{length:nat | length <= capacity}{literal_size:nat}
+  (bytes: !$A.borrow(byte, l, capacity), length: int length, literal: string literal_size): bool = let
+  val literal_length = g1u2i(string1_length(literal))
+  fun loop {literal_size:nat}{j:nat | j <= literal_size} .<literal_size - j>.
+    (bytes: !$A.borrow(byte, l, capacity), length: int length, literal: string literal_size,
+     literal_length: int literal_size, j: int j): bool =
+    if j >= literal_length then true
+    else if j >= length then false
+    else if byte2int0($A.read<byte>(bytes, j)) <> char2int0(string_get_at(literal, j)) then false
+    else loop(bytes, length, literal, literal_length, j + 1)
+in length = literal_length && loop(bytes, length, literal, literal_length, 0) end
+
+(* whether the key is exactly the literal; the key consumed *)
+fn _key_is {l:agz}{capacity:pos}{length:nat | length <= capacity}{literal_size:nat}
+  (key: $A.arr(byte, l, capacity), length: int length, literal: string literal_size): bool = let
+  val @(frozen, view) = $A.freeze<byte>(key)
+  val same = _literal_equal(view, length, literal)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in same end
+
+(* 1 for the key name, 2 for the key revision, else 0; the key consumed *)
+fn _key_which {l:agz}{capacity:pos}{length:nat | length <= capacity}
+  (key: $A.arr(byte, l, capacity), length: int length): int = let
+  val @(frozen, view) = $A.freeze<byte>(key)
+  val which = (if _literal_equal(view, length, "name") then 1
+    else if _literal_equal(view, length, "revision") then 2
+    else 0): int
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in which end
+
+(* whether the text is exactly the literal; the text consumed *)
+fn _builder_is {literal_size:nat} (text: $B.builder_v, literal: string literal_size): bool = let
+  val @(array, size) = $B.to_arr(text)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val same = _literal_equal(view, size, literal)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in same end
+
+fun _put_text {l:agz}{capacity:pos}{length:nat | length <= capacity}{i:nat | i <= length} .<length - i>.
+  (bytes: !$A.borrow(byte, l, capacity), length: int length, i: int i,
+   out: !$B.builder_v >> $B.builder_v): void =
+  if i >= length then ()
+  else let
+    val () = _put(out, byte2int0($A.read<byte>(bytes, i)))
+  in _put_text(bytes, length, i + 1, out) end
+
+(* A value as the reading sees it: an object, an array, a string (decoded,
+   cut at the builder's cap) or anything else *)
+datavtype shape =
+  | shape_object of ([size:nat] $J.json_entries(size))
+  | shape_array of ([size:nat] $J.json_list(size))
+  | shape_text of ($B.builder_v)
+  | shape_other of ()
+
+fn _shape (value: $J.json_v): shape =
+  case+ value of
+  | ~$J.json_null() => shape_other()
+  | ~$J.json_bool(_) => shape_other()
+  | ~$J.json_num(number, _, parsed) => let
+      val () = $R.option_discard<int>(parsed)
+      val () = $A.free<byte>(number)
+    in shape_other() end
+  | ~$J.json_str(text, length) => let
+      var out : $B.builder_v = $B.create()
+      val @(frozen, view) = $A.freeze<byte>(text)
+      val () = _put_text(view, length, 0, out)
+      val () = $A.drop<byte>(frozen, view)
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in shape_text(out) end
+  | ~$J.json_arr(items) => shape_array(items)
+  | ~$J.json_obj(entries) => shape_object(entries)
+
+(* the value's text when it is a string, else an empty text; the value consumed *)
+fn _text_of (value: $J.json_v): $B.builder_v =
+  case+ _shape(value) of
+  | ~shape_text(text) => text
+  | ~shape_object(entries) => let
+      val () = $J.json_entries_free(entries)
+    in $B.create() end
+  | ~shape_array(items) => let
+      val () = $J.json_list_free(items)
+    in $B.create() end
+  | ~shape_other() => $B.create()
+
+(* the text of the member "version" of an object, empty when it has none *)
+fun _version_entries {size:nat} .<size>. (entries: $J.json_entries(size)): $B.builder_v =
+  case+ entries of
+  | ~$J.json_entries_nil() => $B.create()
+  | ~$J.json_entries_cons(key, key_length, value, rest) =>
+    if _key_is(key, key_length, "version") then let
+      val text = _text_of(value)
+      val () = $J.json_entries_free(rest)
+    in text end
+    else let
+      val () = $J.json_free(value)
+    in _version_entries(rest) end
+
+(* Whether the n bytes are a JSON object, and its version member (as _version_entries) *)
+fn _version_in {l:agz}{n:pos} (source: !$A.borrow(byte, l, n), size: int n): @(bool, $B.builder_v) =
+  case+ $J.parse_text(source, size) of
+  | ~$R.err(error) => let
+      val _ = $J.parse_error_pos(error)
+    in @(false, $B.create()) end
+  | ~$R.ok(root) => (case+ _shape(root) of
+    | ~shape_object(entries) => @(true, _version_entries(entries))
+    | ~shape_array(items) => let
+        val () = $J.json_list_free(items)
+      in @(false, $B.create()) end
+    | ~shape_text(text) => let
+        val () = $B.builder_free(text)
+      in @(false, $B.create()) end
+    | ~shape_other() => @(false, $B.create()))
+
+(* the text of the members name and revision of an object, each empty when it has none;
+   a name or revision given twice is the last one, as JSON.parse reads it *)
+fun _name_and_revision {size:nat} .<size>.
+  (entries: $J.json_entries(size)): @($B.builder_v, $B.builder_v) =
+  case+ entries of
+  | ~$J.json_entries_nil() => @($B.create(), $B.create())
+  | ~$J.json_entries_cons(key, key_length, value, rest) => let
+      val which = _key_which(key, key_length)
+      val @(name, revision) = _name_and_revision(rest)
+    in
+      if which = 1 then
+        (if $B.length(name) = 0 then let
+           val () = $B.builder_free(name)
+         in @(_text_of(value), revision) end
+         else let
+           val () = $J.json_free(value)
+         in @(name, revision) end)
+      else if which = 2 then
+        (if $B.length(revision) = 0 then let
+           val () = $B.builder_free(revision)
+         in @(name, _text_of(value)) end
+         else let
+           val () = $J.json_free(value)
+         in @(name, revision) end)
+      else let
+        val () = $J.json_free(value)
+      in @(name, revision) end
+    end
+
+(* the revision of a browser of browsers.json when it is the headless shell, else empty;
+   the value consumed *)
+fn _headless_revision (value: $J.json_v): $B.builder_v =
+  case+ _shape(value) of
+  | ~shape_object(entries) => let
+      val @(name, revision) = _name_and_revision(entries)
+    in
+      if _builder_is(name, "chromium-headless-shell") then revision
+      else let
+        val () = $B.builder_free(revision)
+      in $B.create() end
+    end
+  | ~shape_array(items) => let
+      val () = $J.json_list_free(items)
+    in $B.create() end
+  | ~shape_text(text) => let
+      val () = $B.builder_free(text)
+    in $B.create() end
+  | ~shape_other() => $B.create()
+
+(* the revision of the first browser of the list that is the headless shell *)
+fun _headless_in_list {size:nat} .<size>. (items: $J.json_list(size)): $B.builder_v =
+  case+ items of
+  | ~$J.json_list_nil() => $B.create()
+  | ~$J.json_list_cons(item, rest) => let
+      val revision = _headless_revision(item)
+    in
+      if $B.length(revision) > 0 then let
+        val () = $J.json_list_free(rest)
+      in revision end
+      else let
+        val () = $B.builder_free(revision)
+      in _headless_in_list(rest) end
+    end
+
+(* the headless shell's revision among the member "browsers" of an object *)
+fun _browsers_member {size:nat} .<size>. (entries: $J.json_entries(size)): $B.builder_v =
+  case+ entries of
+  | ~$J.json_entries_nil() => $B.create()
+  | ~$J.json_entries_cons(key, key_length, value, rest) =>
+    if _key_is(key, key_length, "browsers") then let
+      val revision = (case+ _shape(value) of
+        | ~shape_array(items) => _headless_in_list(items)
+        | ~shape_object(inner) => let
+            val () = $J.json_entries_free(inner)
+          in $B.create() end
+        | ~shape_text(text) => let
+            val () = $B.builder_free(text)
+          in $B.create() end
+        | ~shape_other() => $B.create()): $B.builder_v
+      val () = $J.json_entries_free(rest)
+    in revision end
+    else let
+      val () = $J.json_free(value)
+    in _browsers_member(rest) end
+
+(* The headless shell's revision in the n bytes of browsers.json, empty when there is none *)
+fn _revision_in {l:agz}{n:pos} (source: !$A.borrow(byte, l, n), size: int n): $B.builder_v =
+  case+ $J.parse_text(source, size) of
+  | ~$R.err(error) => let
+      val _ = $J.parse_error_pos(error)
+    in $B.create() end
+  | ~$R.ok(root) => (case+ _shape(root) of
+    | ~shape_object(entries) => _browsers_member(entries)
+    | ~shape_array(items) => let
+        val () = $J.json_list_free(items)
+      in $B.create() end
+    | ~shape_text(text) => let
+        val () = $B.builder_free(text)
+      in $B.create() end
+    | ~shape_other() => $B.create())
+
+fn _file_version (file: file_text): @(bool, $B.builder_v) =
+  case+ file of
+  | ~file_text_none() => @(false, $B.create())
+  | ~file_text_of(array, size) => let
+      val @(frozen, view) = $A.freeze<byte>(array)
+      val found = _version_in(view, size)
+      val () = $A.drop<byte>(frozen, view)
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in found end
+
+fn _file_revision (file: file_text): $B.builder_v =
+  case+ file of
+  | ~file_text_none() => $B.create()
+  | ~file_text_of(array, size) => let
+      val @(frozen, view) = $A.freeze<byte>(array)
+      val found = _revision_in(view, size)
+      val () = $A.drop<byte>(frozen, view)
+      val () = $A.free<byte>($A.thaw<byte>(frozen))
+    in found end
+
+(* The number the text is: 1 to 6 digits, else ~1; the text consumed *)
+fn _revision_number (text: $B.builder_v): int = let
+  val @(array, size) = $B.to_arr(text)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val @(value, stop, count) = _digits_from(view, 524288, size, 0)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in if count >= 1 && count <= 6 && stop = size then value else ~1 end
+
+(* The project's Playwright's version, searched from the directory `start` (a
+   path, consumed) up: whether a package.json was found and is a JSON object,
+   and its version's text (empty when it has none as a string). Nothing of
+   Playwright's is run. *)
+fn playwright_version_from (start: $B.builder_v): @(bool, $B.builder_v) = let
+  val @(array, size) = $B.to_arr(start)
+  val @(frozen, base) = $A.freeze<byte>(array)
+  val depth = _core_depth(base, size, 0, 1024)
+  val found = (if depth < 0 then @(false, $B.create())
+    else _file_version(_file_text(_path_up(base, size, depth, "/node_modules/playwright-core/package.json")))): @(bool, $B.builder_v)
+  val () = $A.drop<byte>(frozen, base)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in found end
+
+(* The revisions of the headless shell in a browsers' location: the first
+   name of the entries from i, of chromium_headless_shell-<1 to 6 digits>,
+   with that number, else ~1 *)
+fun _has_prefix {l:agz}{sn:nat}{j:nat | j <= sn} .<sn - j>.
+  (name: !$A.borrow(byte, l, 1024), size: int, literal: string sn, length: int sn, j: int j): bool =
+  if j >= length then true
+  else if _at(name, 1024, size, j) <> char2int0(string_get_at(literal, j)) then false
+  else _has_prefix(name, size, literal, length, j + 1)
+
+fn _headless_name_revision {l:agz} (name: !$A.borrow(byte, l, 1024), size: int): int = let
+  val literal = "chromium_headless_shell-"
+in
+  if _has_prefix(name, size, literal, g1u2i(string1_length(literal)), 0) then let
+    val @(value, stop, count) = _digits_from(name, 1024, size, 24)
+  in if count >= 1 && count <= 6 && stop = size then value else ~1 end
+  else ~1
+end
+
+(* a space and the revision appended to out *)
+fn _put_revision (out: !$B.builder_v >> $B.builder_v, revision: int): void = let
+  val () = _put(out, 32)
+in _put_nat(out, revision) end
+
+(* Whether the entry named for revision `want` is there; the other revisions
+   in order of the entries (sorted by name), each after a space, in older (before
+   want) and newer (after) *)
+fun _scan {n:int}{i:nat | i <= n} .<n - i>.
+  (entries: !$F.entries(n), n: int n, i: int i, want: int,
+   older: !$B.builder_v >> $B.builder_v, newer: !$B.builder_v >> $B.builder_v): bool =
+  if i >= n then false
+  else let
+    val buffer = $A.alloc<byte>(1024)
+    val size = $F.entries_name(entries, i, buffer, 1024)
+    val @(frozen, view) = $A.freeze<byte>(buffer)
+    val revision = _headless_name_revision(view, size)
+    val () = $A.drop<byte>(frozen, view)
+    val () = $A.free<byte>($A.thaw<byte>(frozen))
+  in
+    if revision = want then true
+    else let
+      val () = (if revision >= 0 && revision < want then _put_revision(older, revision))
+      val () = (if revision > want then _put_revision(newer, revision))
+    in _scan(entries, n, i + 1, want, older, newer) end
+  end
+
+(* text appended to out; the text consumed *)
+fn _append (out: !$B.builder_v >> $B.builder_v, text: $B.builder_v): void = let
+  val @(array, size) = $B.to_arr(text)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val () = _put_range(view, 0, size, 524288, out)
+  val () = $A.drop<byte>(frozen, view)
+in $A.free<byte>($A.thaw<byte>(frozen)) end
+
+(* What the location (a path, consumed) holds of the headless shell revision
+   `want` of Playwright `version` (consumed), and what to say of it *)
+fn _classify (version: $B.builder_v, want: int, location: $B.builder_v): @(browsers, $B.builder_v) = let
+  val () = _put(location, 0)
+  val @(array, size) = $B.to_arr(location)
+  val @(frozen, path) = $A.freeze<byte>(array)
+  var older : $B.builder_v = $B.create()
+  var newer : $B.builder_v = $B.create()
+  val ready = (case+ $F.dir_read(path, 524288) of
+    | ~$R.err(_) => false
+    | ~$R.ok(entries) => let
+        val found = _scan(entries, $F.entries_count(entries), 0, want, older, newer)
+        val () = $F.entries_free(entries)
+      in found end): bool
+  val () = $A.drop<byte>(frozen, path)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+  val found = (if ready then BrowsersReady()
+    else if $B.length(older) > 0 && $B.length(newer) = 0 then BrowsersOlder()
+    else BrowsersMissing()): browsers
+  val older_text = older
+  val newer_text = newer
+  var said : $B.builder_v = $B.create()
+  val () = (if ready then let
+      val () = _append(said, version)
+      val () = _bput(said, " ")
+      val () = _put_nat(said, want)
+      val () = $B.builder_free(older_text)
+      val () = $B.builder_free(newer_text)
+    in () end
+    else let
+      val () = _bput(said, "Playwright ")
+      val () = _append(said, version)
+      val () = _bput(said, " expects chromium_headless_shell-")
+      val () = _put_nat(said, want)
+      val () = _bput(said, "; the location has:")
+      val () = (if $B.length(older_text) > 0 then _append(said, older_text)
+        else let
+          val () = $B.builder_free(older_text)
+        in _bput(said, " no older revision") end)
+      val () = (if $B.length(newer_text) > 0 then let
+          val () = _bput(said, ", newer:")
+        in _append(said, newer_text) end
+        else $B.builder_free(newer_text))
+    in () end)
+in @(found, said) end
+
+(* What the browsers' location holds against what the project's Playwright, found
+   from the directory `start` (consumed) up, expects; and what to say of it. A
+   project with no playwright-core, or whose two files do not say a version and
+   a revision, is NoPlaywrightCore. Nothing is downloaded. *)
+fn _browsers_from (start: $B.builder_v, location: $B.builder_v): @(browsers, $B.builder_v) = let
+  val @(array, size) = $B.to_arr(start)
+  val @(frozen, base) = $A.freeze<byte>(array)
+  val depth = _core_depth(base, size, 0, 1024)
+  val @(read, version) = (if depth < 0 then @(false, $B.create())
+    else _file_version(_file_text(_path_up(base, size, depth, "/node_modules/playwright-core/package.json")))): @(bool, $B.builder_v)
+  val want = (if depth < 0 then ~1
+    else _revision_number(_file_revision(_file_text(_path_up(base, size, depth, "/node_modules/playwright-core/browsers.json"))))): int
+  val () = $A.drop<byte>(frozen, base)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in
+  if read && $B.length(version) > 0 && want >= 0 then _classify(version, want, location)
+  else let
+    val () = $B.builder_free(version)
+    val () = $B.builder_free(location)
+  in @(NoPlaywrightCore(), $B.create()) end
+end
+
+(* What the location holds, and what the check said of it *)
+fn _browsers (): @(browsers, $B.builder_v) = let
+  var dir : $B.builder_v = $B.create()
+  val () = _browsers_dir(dir)
+in _browsers_from(_here(), dir) end
 
 (* What the version check found: the version supported, too old or not
    a version, or no answer (no playwright-core, no node: the browsers
@@ -618,13 +1070,12 @@ datatype version_gate =
 
 (* The gate, and the version's text (to say it) *)
 fn _version_gate (): @(version_gate, $B.builder_v) = let
-  var said : $B.builder_v = $B.create()
-  val rc = _sh(VERSION_CHECK, $L.list_vt_nil(), said)
+  val @(read, said) = playwright_version_from(_here())
   val @(a, k) = $B.to_arr(said)
   val @(fz, bv) = $A.freeze<byte>(a)
   var text : $B.builder_v = $B.create()
   val () = _put_range(bv, 0, k, 524288, text)
-  val found = (if rc <> 0 then GateNoAnswer()
+  val found = (if ~read then GateNoAnswer()
     else (case+ version_support(version_read_of(bv, 524288, k)) of
       | PlaywrightSupported() => GateOpen()
       | PlaywrightTooOld() => GateTooOld()
@@ -637,13 +1088,16 @@ in @(found, text) end
    3. The workers
    ============================================================ *)
 
+(* One worker per core of the slot, not Playwright's half (keyword: workers measured, bats-lang/pwa#364): quire's sync
+   group on a 4-core ubuntu-24.04 runner, three runs each, all 389 passed: 2 workers 11.6m, 14.1m, 10.6m; 3 workers
+   12.6m, 10.0m, 8.6m; 4 workers 8.4m, 8.1m, 7.7m (Playwright's `passed (T)`; the figures and run links are on the issue) *)
 fn _workers (slots: int): int = let
   var b : $B.builder_v = $B.create()
   val _ = _sh("getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2", $L.list_vt_nil(), b)
   val cores = _number_of(b)
   val c1 = (if cores < 1 then 1 else cores): int
   val s1 = (if slots < 1 then 1 else slots): int
-  val per = c1 / (2 * s1)
+  val per = c1 / s1
 in if per < 1 then 1 else per end
 
 (* ============================================================
@@ -654,7 +1108,7 @@ in if per < 1 then 1 else per end
    its own outcome (70, 71, 143, below) or Playwright's, which it passes
    on only as 0 (passed) or 1 (failed), so Playwright's status can never
    be read as one of the keeper's. When the keeper's exit status cannot be
-   read (child_wait's error: a signal, or waitpid failed) that is
+   read (child_wait_outcome's signaled, wait_failed and wait_unexpected: a signal, or waitpid failed) that is
    KeeperStatusUnread, not a failure of Playwright. *)
 datatype run_end =
   | RunPassed
@@ -664,6 +1118,12 @@ datatype run_end =
   | RunStopped        (* stopped: gen-pwa's end, or a signal to the keeper *)
   | KeeperAbsent      (* node could not be started *)
   | KeeperStatusUnread (* the keeper's exit status could not be read: killed by a signal, or waitpid failed *)
+
+(* The tag of a timed test (keyword: timed tag): the tests that carry it
+   run alone on one worker (the serial run's --grep), and the page watch
+   leaves the DevTools debugger off for their pages, so their wasm runs the
+   tiers a user's browser runs (bats-lang/pwa#377). One constant, for both. *)
+#define TIMED_TAG "@serial"
 
 (* The keeper: serves argv[1] (dist/pwa) on 127.0.0.1 at a port the
    kernel picks, runs argv[2] with the rest in its own process group with
@@ -783,7 +1243,12 @@ fn _json_entries (timed: bool, kind: run_kind, timings: $B.builder_v): $L.listv(
    It wraps the launch of the project's own playwright-core, so every
    browser a test gets is watched with no import in a spec: each page is
    armed (a DevTools session with the debugger on and every breakpoint
-   off), asked to evaluate 1 every 2 s, and captured when it does not
+   off, keyword: debugger point, bats-lang/pwa#400: turned on only for a page
+   the test opens with newPage, answered before newPage returns it, so before
+   the test can navigate it; any other page, a popup or one the scan finds,
+   gets it only for a capture; in a test tagged TIMED_TAG the debugger stays off until a capture,
+   since with it on V8 runs every wasm function in its debugging tier,
+   bats-lang/pwa#377), asked to evaluate 1 every 2 s, and captured when it does not
    answer in 5 s or when its test is near its timeout: the V8 pause frames
    (else a 2 s CPU profile), the page's recent console, errors and
    requests, and the runner's load, in <evidence dir>/<project>-<test>-<n>.json.
@@ -795,6 +1260,9 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "'use strict';\n")
   val () = _bput(out, "const fs = require('fs'), os = require('os'), path = require('path');\n")
   val () = _bput(out, "const DIR = process.env.PWA_TEST_EVIDENCE_DIR;\n")
+  val () = _bput(out, "const TIMED_TAG = '")
+  val () = _bput(out, TIMED_TAG)
+  val () = _bput(out, "';\n")
   val () = _bput(out, "const ANSWER_MS = 5000, PROBE_MS = 2000, SCAN_MS = 500, CMD_MS = 2000, PAUSE_MS = 3000, PROFILE_MS = 2000, MARGIN_MS = 15000;\n")
   val () = _bput(out, "const say = (text) => { try { console.error('gen-pwa test: ' + text); } catch (e) { /* stderr gone */ } };\n")
   val () = _bput(out, "const why = (e) => String((e && e.message) || e).slice(0, 300);\n")
@@ -820,19 +1288,63 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "};\n")
   val () = _bput(out, "const small = (file) => { try { return fs.readFileSync(file, 'utf8').slice(0, 2000); } catch (e) { return 'not available: ' + String((e && e.code) || e); } };\n")
   val () = _bput(out, "const loadNow = () => ({ at: Date.now(), loadavg: os.loadavg(), cpus: os.cpus().length, freeMemory: os.freemem(), pressure: { cpu: small('/proc/pressure/cpu'), memory: small('/proc/pressure/memory'), io: small('/proc/pressure/io') } });\n")
+  (* keyword: input apart from the pause (bats-lang/quire#1532): Blink drops, acknowledged as not consumed, every input
+     event that reaches a page paused in the debugger. So a pause and an input exclude each other: every Input command of
+     the DevTools protocol passes one function of Playwright (its session's send, one prototype for the pages', the frames'
+     and the tests' own sessions), an input waits for the end of a pause, and no pause is asked while one is not answered.
+     Only the paused renderer drops input, so only its pages wait (bats-lang/pwa#419): the page and those that one opened and
+     that can script it (canAccessOpener), which run in one renderer. A session's page is the browser's own answer to
+     Target.getTargetInfo, which it gives while the page is stuck *)
+  val () = _bput(out, "const input = { followed: false, why: 'no page was armed', send: null, sent: new Map(), holds: [], waiting: [], openers: new Map(), pages: new WeakMap() };\n")
+  val () = _bput(out, "const rendererOf = (target) => { while (input.openers.has(target)) target = input.openers.get(target); return target; };\n")
+  val () = _bput(out, "const sameRenderer = (one, other) => rendererOf(one) === rendererOf(other);\n")
+  val () = _bput(out, "const isHeld = (target) => input.holds.some((each) => sameRenderer(each, target));\n")
+  val () = _bput(out, "const hold = (target) => {\n")
+  val () = _bput(out, "  input.holds.push(target);\n")
+  val () = _bput(out, "  return () => { input.holds.splice(input.holds.indexOf(target), 1); input.waiting = input.waiting.filter((each) => isHeld(each.target) || (each.go(), false)); };\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const pageOf = (wire) => {\n")
+  val () = _bput(out, "  if (input.pages.has(wire)) return input.pages.get(wire);\n")
+  val () = _bput(out, "  const page = { target: null, queued: 0 }; input.pages.set(wire, page);\n")
+  val () = _bput(out, "  page.known = input.send.call(wire, 'Target.getTargetInfo').then(({ targetInfo: info }) => { page.target = info.targetId; if (info.openerId && info.canAccessOpener) input.openers.set(info.targetId, info.openerId); }, () => { page.target = ''; });\n")
+  val () = _bput(out, "  return page;\n")
+  val () = _bput(out, "};\n")
+  val () = _bput(out, "const follow = (session) => {\n")
+  val () = _bput(out, "  if (input.followed) return;\n")
+  val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    const proto = Object.getPrototypeOf(session._connection.toImpl(session)._session);\n")
+  val () = _bput(out, "    const send = proto.send; if (typeof send !== 'function') throw new Error('Playwright has no session send');\n")
+  val () = _bput(out, "    input.send = send;\n")
+  val () = _bput(out, "    proto.send = function (method, params) {\n")
+  val () = _bput(out, "      if (!method.startsWith('Input.')) return send.call(this, method, params);\n")
+  val () = _bput(out, "      const page = pageOf(this);\n")
+  val () = _bput(out, "      const go = () => { const mark = {}; const over = () => input.sent.delete(mark); input.sent.set(mark, { method, target: page.target }); const answer = send.call(this, method, params); answer.then(over, over); return answer; };\n")
+  val () = _bput(out, "      const turn = () => (isHeld(page.target) ? new Promise((resolve) => { input.waiting.push({ target: page.target, go: () => resolve(go()) }); }) : go());\n")
+  (* until the page is known, input queues for it, in the order it was sent *)
+  val () = _bput(out, "      if (page.target !== null && !page.queued) return turn();\n")
+  val () = _bput(out, "      page.queued += 1; return page.known.then(() => { page.queued -= 1; return turn(); });\n")
+  val () = _bput(out, "    };\n")
+  val () = _bput(out, "    input.followed = true;\n")
+  val () = _bput(out, "  } catch (e) { input.why = why(e); }\n")
+  val () = _bput(out, "};\n")
   val () = _bput(out, "const arm = async (page, chromium) => {\n")
-  val () = _bput(out, "  const armed = { session: null, scripts: new Map(), error: null, taking: false };\n")
+  val () = _bput(out, "  const info = running();\n")
+  val () = _bput(out, "  const armed = { session: null, scripts: new Map(), error: null, taking: false, debugging: false, withdrawn: false, target: '', timed: Boolean(info && info.tags.includes(TIMED_TAG)) };\n")
   val () = _bput(out, "  if (!chromium) { armed.error = 'not available: the browser is not Chromium (no DevTools session)'; return armed; }\n")
   val () = _bput(out, "  try {\n")
   val () = _bput(out, "    const session = await page.context().newCDPSession(page);\n")
-  val () = _bput(out, "    armed.session = session;\n")
+  val () = _bput(out, "    armed.session = session; follow(session);\n")
+  val () = _bput(out, "    if (input.followed) { const page = pageOf(session._connection.toImpl(session)._session); await page.known; armed.target = page.target; if (!page.target) input.why = 'the browser did not say which page it goes to'; }\n")
   val () = _bput(out, "    session.on('Debugger.scriptParsed', (e) => { if (e.url) armed.scripts.set(e.scriptId, e.url); });\n")
   val () = _bput(out, "    session.on('Debugger.paused', () => { if (!armed.taking) session.send('Debugger.resume').catch(() => {}); });\n")
-  val () = _bput(out, "    await session.send('Debugger.enable');\n")
-  val () = _bput(out, "    await session.send('Debugger.setBreakpointsActive', { active: false });\n")
   val () = _bput(out, "  } catch (e) { armed.session = null; armed.error = 'not available: ' + why(e); }\n")
   val () = _bput(out, "  return armed;\n")
   val () = _bput(out, "};\n")
+  (* keyword: debugger point (bats-lang/pwa#400): the one point the debugger goes on, awaited by newPage *)
+  val () = _bput(out, "const debugOn = (entry) => entry.debugged || (entry.debugged = (async () => {\n")
+  val () = _bput(out, "  const armed = await entry.armed; if (!armed.session || armed.timed) return;\n")
+  val () = _bput(out, "  await armed.session.send('Debugger.enable'); await armed.session.send('Debugger.setBreakpointsActive', { active: false }); armed.debugging = true;\n")
+  val () = _bput(out, "})().catch((e) => say('hang evidence not available: the debugger was not turned on: ' + why(e))));\n")
   val () = _bput(out, "const profile = async (s) => {\n")
   val () = _bput(out, "  const first = [await within(s.send('Profiler.enable'), CMD_MS), await within(s.send('Profiler.start'), CMD_MS)];\n")
   val () = _bput(out, "  const bad = first.find((r) => !r.answered || r.error);\n")
@@ -850,23 +1362,35 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "const stacks = async (armed) => {\n")
   val () = _bput(out, "  if (!armed.session) return { pause: armed.error || 'not available: the page was not armed' };\n")
   val () = _bput(out, "  const s = armed.session; armed.taking = true;\n")
+  val () = _bput(out, "  let leaving = !armed.debugging;\n")
   val () = _bput(out, "  try {\n")
+  val () = _bput(out, "    if (leaving) {\n")
+  val () = _bput(out, "      const on = await within(s.send('Debugger.enable'), CMD_MS);\n")
+  val () = _bput(out, "      if (!on.answered || on.error) return { pause: 'not available: the debugger was off (' + (armed.timed ? 'a test tagged ' + TIMED_TAG : armed.withdrawn ? 'an earlier capture withdrew its pause' : 'a page the test did not get from newPage') + ') and Debugger.enable ' + (on.error || 'was not answered within ' + CMD_MS + ' ms'), profile: await profile(s) };\n")
+  val () = _bput(out, "      await within(s.send('Debugger.setBreakpointsActive', { active: false }), CMD_MS);\n")
+  val () = _bput(out, "    }\n")
+  val () = _bput(out, "    if (!armed.target) return { pause: 'not asked: a paused page drops input, and the input sent to it cannot be followed: ' + input.why, profile: await profile(s) };\n")
+  val () = _bput(out, "    const flying = [...input.sent.values()].filter((each) => sameRenderer(each.target, armed.target)).map((each) => each.method);\n")
+  val () = _bput(out, "    if (flying.length) return { pause: 'not asked: a paused page drops input, and ' + flying.join(', ') + ' is not answered yet', profile: await profile(s) };\n")
+  val () = _bput(out, "    const letGo = hold(armed.target);\n")
   val () = _bput(out, "    const paused = new Promise((resolve) => s.once('Debugger.paused', resolve));\n")
   val () = _bput(out, "    const sent = await within(s.send('Debugger.pause'), CMD_MS);\n")
   val () = _bput(out, "    const event = await within(paused, PAUSE_MS);\n")
-  val () = _bput(out, "    if (!event.answered) armed.taking = false;\n")
   val () = _bput(out, "    if (event.answered) {\n")
+  val () = _bput(out, "      const resumed = s.send('Debugger.resume'); resumed.then(letGo, letGo); await within(resumed, CMD_MS);\n")
   val () = _bput(out, "      const frames = event.value.callFrames.slice(0, 40).map((f) => ({ function: f.functionName || '(anonymous)', url: f.url || armed.scripts.get(f.location.scriptId) || '', line: f.location.lineNumber + 1, column: f.location.columnNumber + 1 }));\n")
-  val () = _bput(out, "      await within(s.send('Debugger.resume'), CMD_MS);\n")
   val () = _bput(out, "      return { pause: { reason: event.value.reason, frames } };\n")
   val () = _bput(out, "    }\n")
+  (* V8 keeps a pause it could not take yet: turning the debugger off withdraws it, and input waits for that *)
+  val () = _bput(out, "    armed.taking = false; armed.debugging = false; armed.withdrawn = true; leaving = false;\n")
+  val () = _bput(out, "    s.send('Debugger.disable').then(letGo, letGo);\n")
   val () = _bput(out, "    return { pause: 'not available: no pause within ' + PAUSE_MS + ' ms (the command ' + (sent.answered ? 'was answered' : 'was not answered') + ')', profile: await profile(s) };\n")
-  val () = _bput(out, "  } catch (e) { return { pause: 'not available: ' + why(e) }; } finally { armed.taking = false; }\n")
+  val () = _bput(out, "  } catch (e) { return { pause: 'not available: ' + why(e) }; } finally { armed.taking = false; if (leaving) await within(s.send('Debugger.disable'), CMD_MS); }\n")
   val () = _bput(out, "};\n")
   val () = _bput(out, "const running = () => {\n")
   val () = _bput(out, "  try {\n")
   val () = _bput(out, "    const i = require(require.resolve('@playwright/test', { paths: [process.cwd()] })).test.info();\n")
-  val () = _bput(out, "    return { id: i.testId, title: i.titlePath.join(' '), project: (i.project && i.project.name) || 'test', timeout: i.timeout };\n")
+  val () = _bput(out, "    return { id: i.testId, title: i.titlePath.join(' '), project: (i.project && i.project.name) || 'test', timeout: i.timeout, tags: Array.isArray(i.tags) ? i.tags : [] };\n")
   val () = _bput(out, "  } catch (e) { return null; }\n")
   val () = _bput(out, "};\n")
   val () = _bput(out, "const numbers = new Map();\n")
@@ -1090,9 +1614,10 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    const info = running();\n")
   val () = _bput(out, "    const armed = (await within(entry.armed, CMD_MS)).value || { session: null, scripts: new Map(), error: 'not available: the page stopped answering before its debugger was enabled' };\n")
   val () = _bput(out, "    let url = ''; try { url = page.url(); } catch (e) { url = 'not available: ' + why(e); }\n")
+  val () = _bput(out, "    const debug = !armed.session ? 'not armed (the pause says why)' : armed.timed ? 'off from the page creation (a test tagged ' + TIMED_TAG + ', bats-lang/pwa#377), enabled for this capture' : armed.debugging ? 'on before newPage returned the page (bats-lang/pwa#400)' : armed.withdrawn ? 'off since an earlier capture withdrew its pause, enabled for this capture' : 'off: a page the test did not get from newPage (a popup, or one the scan found), enabled for this capture';\n")
   val () = _bput(out, "    const found = await stacks(armed);\n")
   val () = _bput(out, "    const base = evidenceBase(info); const file = base + '.json';\n")
-  val () = _bput(out, "    const body = { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } };\n")
+  val () = _bput(out, "    const body = { reason, at: new Date().toISOString(), test: info && info.title, project: info && info.project, url, pageAgeMs: Date.now() - entry.seenAt, debugger: debug, ...found, history: entry.history.snapshot(), runnerLoad: { now: loadNow(), last: samples.slice() } };\n")
   val () = _bput(out, "    write(file, body, reason);\n")
   val () = _bput(out, "    const answers = kind === 'answer' ? false : (await within(page.evaluate(() => 1), CMD_MS)).answered;\n")
   val () = _bput(out, "    body.native = answers ? 'not taken: the page answers an evaluate' : await nativeEvidence(browser, base).catch((e) => 'not available: ' + why(e));\n")
@@ -1107,10 +1632,11 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    }\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const track = (page) => {\n")
-  val () = _bput(out, "    if (pages.has(page)) return;\n")
+  val () = _bput(out, "    if (pages.has(page)) return pages.get(page);\n")
   val () = _bput(out, "    const entry = { seenAt: Date.now(), history: keepHistory(page), kinds: new Set() };\n")
   val () = _bput(out, "    entry.armed = arm(page, chromium); pages.set(page, entry);\n")
   val () = _bput(out, "    probe(page, entry).catch((e) => say('hang evidence not available: ' + why(e)));\n")
+  val () = _bput(out, "    return entry;\n")
   val () = _bput(out, "  };\n")
   val () = _bput(out, "  const scan = () => { for (const context of browser.contexts()) for (const page of context.pages()) track(page); };\n")
   val () = _bput(out, "  if (typeof browser.newContext === 'function') {\n")
@@ -1118,6 +1644,8 @@ fn _watch_source (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _bput(out, "    browser.newContext = async function (...args) {\n")
   val () = _bput(out, "      const context = await make.apply(this, args);\n")
   val () = _bput(out, "      try { context.on('page', track); } catch (e) { say('hang evidence not available: ' + why(e)); }\n")
+  val () = _bput(out, "      const open = context.newPage;\n")
+  val () = _bput(out, "      if (typeof open === 'function') context.newPage = async function (...more) { const page = await open.apply(this, more); await debugOn(track(page)); return page; };\n")
   val () = _bput(out, "      return context;\n")
   val () = _bput(out, "    };\n")
   val () = _bput(out, "  }\n")
@@ -1185,9 +1713,9 @@ fn _run (kind: run_kind, workers: int): run_end = let
     $L.list_vt_cons(_arg_s("-e"), $L.list_vt_cons(_arg_s("node"), $L.list_vt_nil()))))))
   val acc = (case+ kind of
     | SerialRun() => $L.list_vt_cons(_arg_s("--pass-with-no-tests"), $L.list_vt_cons(_workers_arg(1),
-        $L.list_vt_cons(_arg_s("@serial"), $L.list_vt_cons(_arg_s("--grep"), acc))))
+        $L.list_vt_cons(_arg_s(TIMED_TAG), $L.list_vt_cons(_arg_s("--grep"), acc))))
     | ParallelRun() => $L.list_vt_cons(_arg_s("--pass-with-no-tests"), $L.list_vt_cons(_workers_arg(workers),
-        $L.list_vt_cons(_arg_s("@serial"), $L.list_vt_cons(_arg_s("--grep-invert"), acc))))
+        $L.list_vt_cons(_arg_s(TIMED_TAG), $L.list_vt_cons(_arg_s("--grep-invert"), acc))))
     | AsGiven() => $L.list_vt_cons(_workers_arg(workers), acc)): $L.listv($P.arg_entry)
   val acc = (if timed then $L.list_vt_cons(_arg_s("--reporter=list,json"), acc) else acc): $L.listv($P.arg_entry)
   val @(acc, _) = _push_user(bv_b, user, k, acc, false)
@@ -1211,9 +1739,11 @@ fn _run (kind: run_kind, workers: int): run_end = let
         val () = $P.pipe_end_close(serr_p)
         (* sin_p, the keeper's stdin, stays open until it ends: its end,
            at gen-pwa's end however it comes, is what stops the keeper *)
-        val ec = (case+ $P.child_wait(child) of
-          | ~$R.ok(n) => _end_of(n)
-          | ~$R.err(_) => KeeperStatusUnread()): run_end
+        val ec = (case+ $P.child_wait_outcome(child) of
+          | ~$P.child_exited(n) => _end_of(n)
+          | ~$P.child_signaled(_) => KeeperStatusUnread()
+          | ~$P.child_wait_failed(_) => KeeperStatusUnread()
+          | ~$P.child_wait_unexpected(_) => KeeperStatusUnread()): run_end
         val () = $P.pipe_end_close(sin_p)
       in ec end
     | ~$R.err(_) => KeeperAbsent()): run_end
@@ -1370,8 +1900,20 @@ fn _lock_said (s: !slot): void =
   | NoLockFile() => _say_s("gen-pwa test: a lock file in PWA_TEST_LOCK_DIR could not be opened: refusing to run without the machine's lock\n")
   | LockUnsupported() => _say_s("gen-pwa test: the lock's file system has no locks: refusing to run without the machine's lock\n")
 
+(* A suite that waits by time is refused before any browser starts (bats-lang/pwa#361): the findings of e2e/ are said on
+   standard output, one for each line, and the run says why it stops *)
+fn _waits_by_time (): bool = let
+  val found = $EW.e2e_waits_here()
+in
+  if found > 0 then let
+    val () = _say_s("gen-pwa test: the specs of e2e/ wait by time (above): hold the async step open with the page's own gate and wait for an event (gen-pwa e2e-waits says the same)\n")
+  in true end
+  else false
+end
+
 implement gen_test_run () =
-  if _options_refused () then 2 else let
+  if _options_refused () then 2
+  else if _waits_by_time () then 1 else let
   val held = _lock()
   val () = _lock_said(held)
 in
@@ -1397,8 +1939,7 @@ in
     | BrowsersReady() => gated
     | BrowsersOlder() => false
     | BrowsersMissing() => false
-    | NoPlaywrightCore() => false
-    | NoNode() => false): bool
+    | NoPlaywrightCore() => false): bool
   val () = (case+ found of
     | BrowsersReady() => $B.builder_free(said)
     | BrowsersOlder() => _say_line("gen-pwa test: the headless Chromium is older than this Playwright expects: ", said,
@@ -1407,10 +1948,7 @@ in
         " (npx playwright install chromium installs it; set PLAYWRIGHT_BROWSERS_PATH where it is. This check covers the headless shell only: a headed run's Chromium (chromium-<revision>), a channel, or another browser is not checked, and Playwright reports a missing one when a test launches it)\n")
     | NoPlaywrightCore() => let
         val () = $B.builder_free(said)
-      in _say_s("gen-pwa test: the project has no Playwright (node_modules/playwright-core): npm install\n") end
-    | NoNode() => let
-        val () = $B.builder_free(said)
-      in _say_s("gen-pwa test: node cannot be run: Playwright needs Node.js\n") end)
+      in _say_s("gen-pwa test: the project has no Playwright (node_modules/playwright-core): npm install\n") end)
   val status = (if ~ready then 1
     else let
       val () = _prerequisites()
@@ -1490,6 +2028,174 @@ fn test_garbage (): bool =
 fn test_numbers_too_long (): bool =
   _refused_unreadable("1.1000000.0") && _refused_unreadable("99999999999999.0.0")
   && _accepted("1.999999.0")
+
+(* ---- the files of Playwright, bats-lang/pwa#393: real directories in a made one ---- *)
+
+(* A directory made for one test: its path *)
+fn _made_root (case_number: int): $B.builder_v = let
+  val temp_name = $A.alloc<byte>(19)
+  val () = _fill(temp_name, "/tmp/pwa-test-core-", 19, 0)
+  val out = $A.alloc<byte>(64)
+  val @(frozen, view) = $A.freeze<byte>(temp_name)
+  val () = (case+ $F.file_make_temp_directory(view, 19, out, 64) of
+    | ~$F.TempDirectoryMade() => ()
+    | ~$F.TempDirectoryFailed(_) => ())
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+  val @(frozen_out, view_out) = $A.freeze<byte>(out)
+  var root : $B.builder_v = $B.create()
+  val () = _put_range(view_out, 0, 25, 64, root)
+  val () = $A.drop<byte>(frozen_out, view_out)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_out))
+in root end
+
+fn _remove_all (path: $B.builder_v): void = let
+  val () = _put(path, 0)
+  val @(array, _) = $B.to_arr(path)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val () = (case+ $F.file_remove_tree(view, 524288) of
+    | ~$F.TreeRemoved(_) => ()
+    | ~$F.TreeAbsent() => ()
+    | ~$F.TreeRefused(_) => ()
+    | ~$F.TreeFailed(_) => ()
+    | ~$F.TreeLeftMounts(_, _) => ()
+    | ~$F.TreeLeftSome(_, _, _, _) => ())
+  val () = $A.drop<byte>(frozen, view)
+in $A.free<byte>($A.thaw<byte>(frozen)) end
+
+fn _make_directory {l:agz}{tail_size:nat}
+  (base: !$A.borrow(byte, l, 524288), k: int, tail: string tail_size): void = let
+  val path = _path_up(base, k, 0, tail)
+  val () = _put(path, 0)
+  val @(array, _) = $B.to_arr(path)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val () = (case+ $F.file_make_directories(view, 524288, 493) of
+    | ~$F.DirectoriesCreated(_) => ()
+    | ~$F.DirectoryExisted() => ()
+    | ~$F.MakeDirectoriesFailed(_) => ())
+  val () = $A.drop<byte>(frozen, view)
+in $A.free<byte>($A.thaw<byte>(frozen)) end
+
+fn _write_file {l:agz}{tail_size:nat}{content_size:pos | content_size <= 4096}
+  (base: !$A.borrow(byte, l, 524288), k: int, tail: string tail_size, content: string content_size): void = let
+  val path = _path_up(base, k, 0, tail)
+  val () = _put(path, 0)
+  val @(array, _) = $B.to_arr(path)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val n = g1u2i(string1_length(content))
+  val data = $A.alloc<byte>(n)
+  val () = _fill(data, content, n, 0)
+  val @(frozen_data, view_data) = $A.freeze<byte>(data)
+  val () = (case+ $F.file_open(view, 524288, $F.WriteOnly(), $F.CreateOrTruncate(), 420) of
+    | ~$R.err(_) => ()
+    | ~$R.ok(fd) => let
+        val () = (case+ $F.file_write_outcome(fd, view_data, n) of
+          | ~$F.FullWrite(_) => ()
+          | ~$F.PartialWrite(_, _) => ()
+          | ~$F.EmptyWrite() => ()
+          | ~$F.FailedWrite(_) => ())
+      in $R.discard<int><$F.io_error>($F.file_close(fd)) end)
+  val () = $A.drop<byte>(frozen_data, view_data)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_data))
+  val () = $A.drop<byte>(frozen, view)
+in $A.free<byte>($A.thaw<byte>(frozen)) end
+
+#define CORE_DIRECTORY "/project/node_modules/playwright-core"
+#define CORE_PACKAGE "/project/node_modules/playwright-core/package.json"
+#define CORE_BROWSERS "/project/node_modules/playwright-core/browsers.json"
+#define PACKAGE_TEXT "{\"name\":\"playwright-core\",\"version\":\"1.58.2\",\"bin\":{\"playwright-core\":\"cli.js\"}}"
+#define BROWSERS_TEXT "{\"comment\":\"x\",\"browsers\":[{\"name\":\"chromium\",\"revision\":\"1200\",\"installByDefault\":true},{\"name\":\"chromium-headless-shell\",\"revision\":\"1187\",\"installByDefault\":true},{\"name\":\"ffmpeg\",\"revision\":\"1011\"}]}"
+
+(* The status (1 ready, 2 older, 3 missing, 4 no playwright-core) and what is said, for a
+   project at `start` below the made directory whose playwright-core is there when
+   `core` and whose browsers' location (the made directory's `location`) has the
+   directories `first` and `second` (each a path below it; "" for none) *)
+fn _browsers_case {start_size:nat}{first_size:nat}{second_size:nat}{said_size:nat}
+  (core: bool, start: string start_size, first: string first_size, second: string second_size,
+   status: int, said: string said_size): bool = let
+  val root = _made_root(0)
+  val @(array, k) = $B.to_arr(root)
+  val @(frozen, base) = $A.freeze<byte>(array)
+  val () = _make_directory(base, k, "/location")
+  val () = _make_directory(base, k, start)
+  val first_length = (g1u2i(string1_length(first))): int
+  val second_length = (g1u2i(string1_length(second))): int
+  val () = (if first_length > 0 then _make_directory(base, k, first))
+  val () = (if second_length > 0 then _make_directory(base, k, second))
+  val () = (if core then let
+      val () = _make_directory(base, k, CORE_DIRECTORY)
+      val () = _write_file(base, k, CORE_PACKAGE, PACKAGE_TEXT)
+    in _write_file(base, k, CORE_BROWSERS, BROWSERS_TEXT) end)
+  val @(found, said_text) = _browsers_from(_path_up(base, k, 0, start), _path_up(base, k, 0, "/location"))
+  val got = (case+ found of
+    | BrowsersReady() => 1
+    | BrowsersOlder() => 2
+    | BrowsersMissing() => 3
+    | NoPlaywrightCore() => 4): int
+  val said_ok = (if status = 1 then let val () = $B.builder_free(said_text) in true end
+    else _builder_is(said_text, said)): bool
+  val () = _remove_all(_path_up(base, k, 0, ""))
+  val () = $A.drop<byte>(frozen, base)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in got = status && said_ok end
+
+#define SHELL_1187 "/location/chromium_headless_shell-1187"
+#define SHELL_1100 "/location/chromium_headless_shell-1100"
+#define SHELL_1200 "/location/chromium_headless_shell-1200"
+
+fn test_browsers_ready (): bool =
+  _browsers_case(true, "/project", SHELL_1187, "", 1, "")
+(* node finds playwright-core in a parent's node_modules *)
+fn test_browsers_ready_from_a_subdirectory (): bool =
+  _browsers_case(true, "/project/src/deeper", SHELL_1187, "", 1, "")
+(* a revision beside the right one changes nothing *)
+fn test_browsers_ready_among_others (): bool =
+  _browsers_case(true, "/project", SHELL_1100, SHELL_1187, 1, "")
+fn test_browsers_only_older (): bool =
+  _browsers_case(true, "/project", SHELL_1100, "", 2,
+    "Playwright 1.58.2 expects chromium_headless_shell-1187; the location has: 1100")
+fn test_browsers_none (): bool =
+  _browsers_case(true, "/project", "", "", 3,
+    "Playwright 1.58.2 expects chromium_headless_shell-1187; the location has: no older revision")
+fn test_browsers_only_newer (): bool =
+  _browsers_case(true, "/project", SHELL_1200, "", 3,
+    "Playwright 1.58.2 expects chromium_headless_shell-1187; the location has: no older revision, newer: 1200")
+fn test_browsers_older_and_newer (): bool =
+  _browsers_case(true, "/project", SHELL_1100, SHELL_1200, 3,
+    "Playwright 1.58.2 expects chromium_headless_shell-1187; the location has: 1100, newer: 1200")
+(* the headed Chromium's directory is not the headless shell's *)
+fn test_browsers_headed_is_not_the_shell (): bool =
+  _browsers_case(true, "/project", "/location/chromium-1187", "", 3,
+    "Playwright 1.58.2 expects chromium_headless_shell-1187; the location has: no older revision")
+fn test_browsers_no_playwright_core (): bool =
+  _browsers_case(false, "/project", SHELL_1187, "", 4, "")
+
+(* The version found from `start` below a made directory, with the package.json
+   `content` at the project (none when it is empty) *)
+fn _version_case {content_size:pos | content_size <= 4096}{version_size:nat}
+  (content: string content_size, present: bool, read: bool, version: string version_size): bool = let
+  val root = _made_root(0)
+  val @(array, k) = $B.to_arr(root)
+  val @(frozen, base) = $A.freeze<byte>(array)
+  val () = _make_directory(base, k, "/project/sub")
+  val () = (if present then let
+      val () = _make_directory(base, k, CORE_DIRECTORY)
+    in _write_file(base, k, CORE_PACKAGE, content) end)
+  val @(found, text) = playwright_version_from(_path_up(base, k, 0, "/project/sub"))
+  val same = _builder_is(text, version)
+  val () = _remove_all(_path_up(base, k, 0, ""))
+  val () = $A.drop<byte>(frozen, base)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in found = read && same end
+
+fn test_version_read (): bool = _version_case(PACKAGE_TEXT, true, true, "1.58.2")
+fn test_version_of_an_older_playwright (): bool =
+  _version_case("{\"version\":\"1.56.1\"}", true, true, "1.56.1")
+fn test_version_no_member (): bool = _version_case("{\"name\":\"playwright-core\"}", true, true, "")
+fn test_version_not_a_string (): bool = _version_case("{\"version\":158}", true, true, "")
+fn test_version_not_json (): bool = _version_case("not json", true, false, "")
+fn test_version_not_an_object (): bool = _version_case("[\"1.58.2\"]", true, false, "")
+fn test_version_no_file (): bool = _version_case("x", false, false, "")
 
 (* A run whose slot is NoLockDir, NoLockFile or LockUnsupported is refused
    (bats-lang/pwa#155); the real refusals are checked by check.sh *)

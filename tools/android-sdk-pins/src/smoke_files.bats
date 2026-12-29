@@ -186,7 +186,7 @@ in
       val () = $P.pipe_end_close(stdin_pipe)
       val () = $P.pipe_end_close(stdout_pipe)
       val () = $P.pipe_end_close(stderr_pipe)
-    in (case+ $P.child_wait(child) of | ~$R.ok(code) => code | ~$R.err(_) => ~1) end
+    in (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(code) => code | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1) end
   | ~$R.err(_) => ~1
 end
 
@@ -238,7 +238,7 @@ in
               val () = $P.pipe_end_close(stdin_pipe)
               val () = $P.pipe_end_close(stdout_pipe)
               val () = $P.pipe_end_close(stderr_pipe)
-            in (case+ $P.child_wait(child) of | ~$R.ok(code) => code | ~$R.err(_) => ~1) end
+            in (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(code) => code | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1) end
           | ~$R.err(_) => ~1
         end)
 end
@@ -267,7 +267,7 @@ in
       val count = (case+ $F.file_read(stdout_fd, buffer, 131072) of
         | ~$R.ok(k) => k | ~$R.err(_) => 0): [k:nat | k <= 131072] int k
       val () = $R.discard<int><$F.io_error>($F.file_close(stdout_fd))
-      val code = (case+ $P.child_wait(child) of | ~$R.ok(c) => c | ~$R.err(_) => ~1): int
+      val code = (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(c) => c | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1): int
       val @(frozen_buffer, buffer_view) = $A.freeze<byte>(buffer)
       val expected = g1u2i(string1_length(literal))
       val same = (count = expected + 1 && matches_at(buffer_view, count, 0, literal)

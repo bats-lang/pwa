@@ -10,7 +10,8 @@
 # tools' apt calls bounded (a
 # stalled apt-get is stopped and the next attempt runs, pwa#163) and their packages kept
 # between runs (a miss, a hit that asks the mirror for nothing, a cache of another libc6, a
-# damaged package, the key, pwa#227). The action's YAML (setup-node, the cache) can
+# damaged package, the key, which asks no mirror, pwa#227, pwa#360), and the AddressSanitizer build (a stand-in server: a
+# connection dropped and a body cut short are retried, a file with another SHA-256 is refused, pwa#236). The action's YAML (setup-node, the cache) can
 # only run in a workflow: the job of check.yml that uses it is that test.
 # usage: tests/e2e-setup/check.sh <the e2e-setup tool, tools/e2e-setup/dist/debug/e2e-setup>
 set -eu
@@ -21,7 +22,8 @@ TOOL=${1:?usage: tests/e2e-setup/check.sh <the e2e-setup tool>}
 TOOL=$(cd "$(dirname "$TOOL")" && pwd)/$(basename "$TOOL")
 TMP=$(mktemp -d)
 STUB_PID=
-cleanup() { [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true; rm -rf "$TMP"; }
+ASAN_STUB_PID=
+cleanup() { [ -z "$STUB_PID" ] || kill "$STUB_PID" 2>/dev/null || true; [ -z "$ASAN_STUB_PID" ] || kill "$ASAN_STUB_PID" 2>/dev/null || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $1"; shift; for f in "$@"; do echo "--- $f"; cat "$f"; done; exit 1; }
 export E2E_PAUSE_S=0 E2E_NPM_RETRY_MIN_MS=50 E2E_NPM_RETRY_MAX_MS=200
@@ -211,10 +213,10 @@ done
 # FAKE_FAIL: a package whose download and install fail (status 100); FAKE_FAIL_INSTALL: one whose
 # install fails after its download succeeded (libc6-dbg=<version> is the package libc6-dbg)
 failing() { for pkg in $pkgs; do [ "${pkg%%=*}" = "$1" ] && return 0; done; return 1; }
-# FAKE_MISSING: the index lacks the installed libc6's libc6-dbg (quire#1122), until a second update when FAKE_REFRESH_FIXES
+# FAKE_MISSING: the index lacks the installed libc6's libc6-dbg (quire#1122), until an update when FAKE_REFRESH_FIXES
 if [ "$sim" = no ] && [ "$action" = update ]; then echo update >> "$FAKE_COUNT.updated"; fi
 if [ "$action" = install ] && [ -n "${FAKE_MISSING:-}" ] && failing libc6-dbg \
-  && ! { [ -n "${FAKE_REFRESH_FIXES:-}" ] && [ "$(wc -l < "$FAKE_COUNT.updated")" -ge 2 ]; }; then
+  && ! { [ -n "${FAKE_REFRESH_FIXES:-}" ] && [ -s "$FAKE_COUNT.updated" ]; }; then
   echo "E: Version '2.39-0ubuntu8' for 'libc6-dbg' was not found" >&2; exit 100
 fi
 if [ "$sim" = no ] && [ "$action" = install ]; then
@@ -278,22 +280,34 @@ stall_key() { # <libc6> [runner os] [runner arch] -> the key of stall-tools.sh k
   env $runner_os $runner_arch PATH="$TMP/f/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_LIBC=$1 E2E_PAUSE_S=0 E2E_STALL_STATE="$TMP/f/state" \
     GITHUB_OUTPUT="$TMP/f/key" "$ACT/stall-tools.sh" key > "$TMP/out" 2>&1
 }
-stall 1 "$TMP/f/debs1" || fail "stall-tools.sh failed after a stalled update" "$TMP/out"
-grep -q 'apt-get update: apt-get did not return in 1s and was stopped (try 1 of 3)' "$TMP/out" || fail "the stalled update was not stopped" "$TMP/out"
+stall 1 "$TMP/f/debs1" || fail "stall-tools.sh failed after a stalled download" "$TMP/out"
+grep -q 'gdb, elfutils: apt-get did not return in 1s and was stopped (try 1 of 3)' "$TMP/out" || fail "the stalled download was not stopped" "$TMP/out"
 grep -q 'installed=yes' "$TMP/out" || fail "the next attempt did not install" "$TMP/out"
-[ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -q$' "$TMP/count.args")" = 2 ] || fail "the update did not run twice, bounded" "$TMP/count.args"
-# update twice, then a download and an install of each of the 3 groups
-[ "$(wc -l < "$TMP/count.args")" = 8 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 8" "$TMP/count.args"
-[ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 ' "$TMP/count.args")" = 8 ] || fail "an apt call without apt's own bounds" "$TMP/count.args"
+[ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q --download-only gdb elfutils$' "$TMP/count.args")" = 2 ] || fail "the download did not run twice, bounded" "$TMP/count.args"
+# no update (pwa#360: the packages are named from the image's index): the stalled download twice, then
+# a download of the other 2 groups and an install of each of the 3 (7 calls)
+[ "$(wc -l < "$TMP/count.args")" = 7 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 7" "$TMP/count.args"
+! grep -q ' update -q$' "$TMP/count.args" || fail "an update ran with a mirror that answers" "$TMP/count.args"
+[ "$(grep -c '^-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 ' "$TMP/count.args")" = 7 ] || fail "an apt call without apt's own bounds" "$TMP/count.args"
 grep -q 'install -y -q --no-upgrade libc6-dbg=2.39-0ubuntu8$' "$TMP/count.args" || fail "libc6-dbg is not pinned to the installed libc6" "$TMP/count.args"
 ! grep -q '::error::' "$TMP/out" || fail "an installer that succeeds said an error" "$TMP/out"
-# every call stalls: three tries of the update, then the step fails (pwa#291), naming each of the 4 tools
+# every call stalls: three tries of each of the 3 downloads (9 calls) and no update (pwa#360), then the step
+# fails (pwa#291), naming each of the 4 tools
 if stall 1000 "$TMP/f/debs2"; then fail "stall-tools.sh passed when every call stalled" "$TMP/out"; fi
 grep -q 'installed=no' "$TMP/out" || fail "installed=no not said" "$TMP/out"
 for tool in gdb elfutils libc6-dbg rr; do
   grep -q "^::error::$tool could not be installed: apt-get failed with status 124$" "$TMP/out" || fail "the missing $tool not said, with the status" "$TMP/out"
 done
-[ "$(grep -c ' update -q$' "$TMP/count.args")" = 3 ] || fail "the update was not tried 3 times" "$TMP/count.args"
+! grep -q ' update -q$' "$TMP/count.args" || fail "a mirror that stalls was asked for an update" "$TMP/count.args"
+[ "$(wc -l < "$TMP/count.args")" = 9 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 9" "$TMP/count.args"
+# stalled download, no update: the first group's 3 tries stall and the step fails naming it with 124; the
+# index is not updated, and the other groups are downloaded and installed (the 3 stalls, 2 downloads, 2 installs)
+if stall 3 "$TMP/f/debs-stalled"; then fail "stall-tools.sh passed when the gdb download stalled every try" "$TMP/out"; fi
+grep -q '^::error::gdb could not be installed: apt-get failed with status 124$' "$TMP/out" || fail "the stalled gdb not said, with the status" "$TMP/out"
+! grep -q ' update -q$' "$TMP/count.args" || fail "a stalled download updated the index" "$TMP/count.args"
+[ "$(wc -l < "$TMP/count.args")" = 7 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 7" "$TMP/count.args"
+grep -q '^libc6-dbg_2.39-0ubuntu8_amd64.deb$' "$TMP/count.installed" || fail "libc6-dbg was not installed after the gdb stall" "$TMP/count.installed"
+grep -q '^rr_5.7.0-1_amd64.deb$' "$TMP/count.installed" || fail "rr was not installed after the gdb stall" "$TMP/count.installed"
 # a tool that cannot be downloaded, or installed after its download, fails the step and names it with
 # apt's status (gdb and elfutils are one apt call, so both are named); the other tools are still tried
 for mode in FAKE_FAIL FAKE_FAIL_INSTALL; do
@@ -311,19 +325,24 @@ done
 # libc6-dbg of the installed libc6 is not in the index (quire#1122): the index is updated once and the exact
 # version asked again; when that finds it the step passes, else the miss is named with the versions the index has
 (export FAKE_MISSING=1 FAKE_REFRESH_FIXES=1 FAKE_INDEX=2.39-0ubuntu9; stall 0 "$TMP/f/debs-missing-fixed") || fail "a miss the update fixes failed the step" "$TMP/out"
-grep -q "^::warning::libc6-dbg=2.39-0ubuntu8 is not in the index (it has: 2.39-0ubuntu9); updating the index once$" "$TMP/out" || fail "the miss was not named" "$TMP/out"
-[ "$(grep -c ' update -q$' "$TMP/count.args")" = 2 ] || fail "the index was not updated once more" "$TMP/count.args"
+[ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "the index was not updated once" "$TMP/count.args"
 ! grep -q '^::error::' "$TMP/out" || fail "a miss the update fixed said an error" "$TMP/out"
 grep -q '^libc6-dbg_2.39-0ubuntu8_amd64.deb$' "$TMP/count.installed" || fail "libc6-dbg was not installed after the update" "$TMP/count.installed"
 if (export FAKE_MISSING=1 FAKE_INDEX="2.39-0ubuntu9 2.39-0ubuntu10"; stall 0 "$TMP/f/debs-missing"); then fail "stall-tools.sh passed with the version not in the index" "$TMP/out"; fi
 grep -q "^::error::libc6-dbg=2.39-0ubuntu8 was asked for and is not in the index after an update (it has: 2.39-0ubuntu9 2.39-0ubuntu10)$" "$TMP/out" || fail "the miss was not named after the update" "$TMP/out"
 grep -q '^::error::libc6-dbg could not be installed: apt-get failed with status 100$' "$TMP/out" || fail "libc6-dbg not named as failed" "$TMP/out"
-[ "$(grep -c ' update -q$' "$TMP/count.args")" = 2 ] || fail "the index was updated more than once for a miss" "$TMP/count.args"
+[ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "the index was updated more than once for a miss" "$TMP/count.args"
 grep -q 'installed=yes' "$TMP/out" || fail "gdb not installed when only libc6-dbg is missing" "$TMP/out"
-# the nearest input that is no miss: the version is in the index and the install fails; no update, no warning
+# the nearest input that is no miss: the version is in the index and the download fails with apt's 100; the one update, no miss said
 if (export FAKE_FAIL=libc6-dbg; stall 0 "$TMP/f/debs-fail-in-index"); then fail "stall-tools.sh passed with libc6-dbg failing" "$TMP/out"; fi
 [ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "a failure that is no miss updated the index again" "$TMP/count.args"
-! grep -q '^::warning::libc6-dbg=' "$TMP/out" || fail "a failure that is no miss said a miss" "$TMP/out"
+! grep -q 'is not in the index' "$TMP/out" || fail "a failure that is no miss said a miss" "$TMP/out"
+# two groups end with apt's 100 (libc6-dbg not in the index, rr failing): one update in the run, not one a group;
+# count.args holds gdb's download, the update and gdb's install (3: the fake's 100s exit before they are counted)
+if (export FAKE_MISSING=1 FAKE_FAIL=rr FAKE_INDEX=2.39-0ubuntu9; stall 0 "$TMP/f/debs-two-100"); then fail "stall-tools.sh passed with libc6-dbg and rr failing" "$TMP/out"; fi
+[ "$(grep -c ' update -q$' "$TMP/count.args")" = 1 ] || fail "two groups failing with 100 updated the index more than once" "$TMP/count.args"
+[ "$(wc -l < "$TMP/count.args")" = 3 ] || fail "apt-get ran $(wc -l < "$TMP/count.args") times, not 3" "$TMP/count.args"
+grep -q '^::error::rr could not be installed: apt-get failed with status 100$' "$TMP/out" || fail "rr not named as failed" "$TMP/out"
 
 # a miss: the mirror is asked for each of the 5 packages once, and they are kept
 stall 0 "$TMP/f/cache" || fail "a miss" "$TMP/out"
@@ -362,10 +381,12 @@ stall_key 2.39-0ubuntu7 || fail "the key of another libc6" "$TMP/out"
 [ "$(cat "$TMP/f/key")" != "$KEY8" ] || fail "the key did not move with the libc6" "$TMP/f/key"
 stall_key 2.39-0ubuntu8 || fail "the key again" "$TMP/out"
 [ "$(cat "$TMP/f/key")" = "$KEY8" ] || fail "the key is not the same for the same packages" "$TMP/f/key"
-rm -rf "$TMP/f/state"; : > "$TMP/f/key"
-PATH="$TMP/f/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_STALL=1000 E2E_APT_HANG_S=1 E2E_PAUSE_S=0 E2E_STALL_STATE="$TMP/f/state" GITHUB_RUN_ID=7 \
+# the key asks no mirror (pwa#360): with every apt-get that goes to it stalled, it still names the packages at once
+rm -rf "$TMP/count" "$TMP/count.args" "$TMP/f/state"; : > "$TMP/f/key"
+PATH="$TMP/f/bin:$PATH" FAKE_COUNT="$TMP/count" FAKE_STALL=1000 FAKE_LIBC=2.39-0ubuntu8 RUNNER_OS=Linux RUNNER_ARCH=X64 E2E_APT_HANG_S=1 E2E_PAUSE_S=0 E2E_STALL_STATE="$TMP/f/state" \
   GITHUB_OUTPUT="$TMP/f/key" "$ACT/stall-tools.sh" key > "$TMP/out" 2>&1 || fail "a key with a mirror that stalls failed the job" "$TMP/out"
-grep -q '^key=stall-tools-unresolved-7-' "$TMP/f/key" || fail "the key of an index that could not be updated" "$TMP/f/key"
+[ "$(cat "$TMP/f/key")" = "$KEY8" ] || fail "the key of a mirror that stalls is not the key of one that answers" "$TMP/f/key"
+[ ! -e "$TMP/count.args" ] || fail "the key step called apt-get against the mirror" "$TMP/count.args"
 
 # --- the Japanese font: a miss fetches the pinned deb, a hit fetches nothing (pwa#226)
 mkdir -p "$TMP/j/root/usr/share/fonts/opentype/ipafont-gothic" "$TMP/j/root/DEBIAN"
@@ -431,5 +452,61 @@ grep -qE '^job took 10[0-9] s$' "$TMP/took" || fail "the seconds from JOB_TOOK_S
 # the action starts the clock and puts the script on PATH; android.yml has the line in each of its 3 jobs
 grep -q 'JOB_TOOK_START=' "$ACT/action.yml" || fail "e2e-setup does not start the clock"
 [ "$(grep -c 'echo "job took ' "$HERE/../../.github/workflows/android.yml")" = 3 ] || fail "android.yml does not print the line in each of its jobs"
+
+# --- the AddressSanitizer build (pwa#236): a stand-in server that drops connections and cuts the body short
+mkdir -p "$TMP/asan-src/locales"
+printf '#!/bin/sh\necho chrome\n' > "$TMP/asan-src/chrome"; chmod +x "$TMP/asan-src/chrome"
+for f in resources.pak icudtl.dat snapshot.bin libEGL.so libvulkan.so.1 locales/en-US.pak chrome_crashpad_handler vk_swiftshader_icd.json unwanted.txt; do
+  head -c 200000 /dev/urandom > "$TMP/asan-src/$f"
+done
+(cd "$TMP/asan-src" && zip -q -r "$TMP/asan.zip" .)
+ASAN_HASH=$(sha256sum "$TMP/asan.zip" | cut -d' ' -f1)
+node "$HERE/registry-stub.js" "$TMP/asan.zip" > "$TMP/asan-port" &
+ASAN_STUB_PID=$!
+for _ in $(seq 50); do [ -s "$TMP/asan-port" ] && break; sleep 0.1; done
+ASAN_PORT=$(cat "$TMP/asan-port")
+# sudo and apt-get are the runner's: a stand-in sudo says what it was asked
+cat > "$TMP/bin/sudo" <<'FAKE'
+#!/bin/sh
+echo "sudo $*" >> "$FAKE_SUDO"
+FAKE
+chmod +x "$TMP/bin/sudo"
+asan() { # <fault> <count> <sha256> -> the tool against the stub, in a fresh directory $TMP/asan-run
+  rm -rf "$TMP/asan-run"; mkdir -p "$TMP/asan-run"; rm -f "$TMP/sudo.args"
+  curl -s "http://127.0.0.1:$ASAN_PORT/__reset/0" >/dev/null; curl -s "http://127.0.0.1:$ASAN_PORT/__truncate/0" >/dev/null
+  curl -s "http://127.0.0.1:$ASAN_PORT/__$1/$2" >/dev/null
+  (cd "$TMP/asan-run" && PATH="$TMP/bin:$PATH" FAKE_SUDO="$TMP/sudo.args" ASAN_URL="http://127.0.0.1:$ASAN_PORT/asan.zip" \
+    ASAN_SHA256=$3 ASAN_DIR="$TMP/asan-run/asan" "$TOOL" asan) > "$TMP/out" 2>&1
+}
+asan reset 0 "$ASAN_HASH" || fail "the AddressSanitizer build was not installed" "$TMP/out"
+grep -qx "browser=$TMP/asan-run/asan/chrome" "$TMP/out" || fail "the browser line" "$TMP/out"
+[ -x "$TMP/asan-run/asan/chrome" ] || fail "chrome was not unpacked"
+for f in resources.pak icudtl.dat snapshot.bin libEGL.so libvulkan.so.1 locales/en-US.pak chrome_crashpad_handler vk_swiftshader_icd.json; do
+  [ -f "$TMP/asan-run/asan/$f" ] || fail "$f was not unpacked" "$TMP/out"
+done
+[ ! -e "$TMP/asan-run/asan/unwanted.txt" ] || fail "a file the browser does not need was unpacked"
+[ ! -e "$TMP/asan-run/asan.zip" ] || fail "the zip was kept"
+grep -q 'libpci3' "$TMP/sudo.args" || fail "libpci3 was not installed" "$TMP/sudo.args"
+# a dropped connection and a body cut short are tried again, as retry tries again
+asan reset 2 "$ASAN_HASH" || fail "two dropped connections were not retried" "$TMP/out"
+grep -q 'AddressSanitizer download: the download failed (try 1 of 3)' "$TMP/out" || fail "the warning of a dropped connection" "$TMP/out"
+[ "$(curl -s "http://127.0.0.1:$ASAN_PORT/__count")" = 3 ] || fail "requests seen after two resets: $(curl -s "http://127.0.0.1:$ASAN_PORT/__count"), not 3"
+asan truncate 2 "$ASAN_HASH" || fail "two cut-short downloads were not retried" "$TMP/out"
+grep -q 'AddressSanitizer download: the download failed (try 2 of 3)' "$TMP/out" || fail "the warning of a cut-short download" "$TMP/out"
+grep -q 'curl: (18)' "$TMP/out" || fail "curl did not say the body was cut short" "$TMP/out"
+[ -x "$TMP/asan-run/asan/chrome" ] || fail "chrome was not unpacked after a cut-short download"
+# a body cut short for ever: three tries, said
+asan truncate 1000 "$ASAN_HASH" && fail "endless cut-short downloads passed" "$TMP/out"
+grep -q 'AddressSanitizer download failed 3 times on a download' "$TMP/out" || fail "the message of exhausted tries" "$TMP/out"
+[ ! -e "$TMP/asan-run/asan" ] || fail "something was unpacked from a download that never finished"
+# a file with another SHA-256 is refused and said, with the hash it has, and nothing is unpacked or installed
+asan reset 0 "$(printf '0%.0s' $(seq 64))" && fail "a file with the wrong SHA-256 was accepted" "$TMP/out"
+grep -q "$ASAN_HASH  $TMP/asan-run/asan.zip" "$TMP/out" || fail "the hash of the file is not shown" "$TMP/out"
+grep -q 'is not the pinned ASAN_SHA256' "$TMP/out" || fail "the refusal is not said" "$TMP/out"
+[ ! -e "$TMP/asan-run/asan" ] || fail "a refused file was unpacked"
+[ ! -e "$TMP/sudo.args" ] || fail "a refused file's libraries were installed" "$TMP/sudo.args"
+# the three variables are required
+(cd "$TMP" && ASAN_SHA256=$ASAN_HASH ASAN_DIR="$TMP/x" "$TOOL" asan) > "$TMP/out" 2>&1 && fail "no ASAN_URL passed" "$TMP/out"
+grep -q 'ASAN_URL, ASAN_SHA256 and ASAN_DIR are all required' "$TMP/out" || fail "the message of a missing variable" "$TMP/out"
 
 echo "e2e-setup: all checks passed"

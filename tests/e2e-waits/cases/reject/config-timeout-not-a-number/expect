@@ -1,0 +1,1 @@
+playwright.config.js: its timeout is not a number written out, so the tests' budget cannot be read; write it as one

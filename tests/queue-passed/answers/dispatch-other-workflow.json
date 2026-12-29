@@ -1,0 +1,41 @@
+{
+  "total_count": 1,
+  "workflow_runs": [
+    {
+      "artifacts_url": "https://api.github.com/repos/bats-lang/quire/actions/runs/49104006810/artifacts",
+      "cancel_url": "https://api.github.com/repos/bats-lang/quire/actions/runs/49104006810/cancel",
+      "check_suite_id": 132747368669,
+      "check_suite_node_id": "CS_kwDORcH2Mc8AAAAe6FwY3Q",
+      "check_suite_url": "https://api.github.com/repos/bats-lang/quire/check-suites/132747368669",
+      "conclusion": "success",
+      "created_at": "2026-12-13T11:29:13Z",
+      "display_title": "relock",
+      "event": "workflow_dispatch",
+      "head_branch": "main",
+      "head_sha": "d4fed7d641b7d9782b1c58b56d0afeb19ac26b84",
+      "html_url": "https://github.com/bats-lang/quire/actions/runs/49104006810",
+      "id": 49104006810,
+      "jobs_url": "https://api.github.com/repos/bats-lang/quire/actions/runs/49104006810/jobs",
+      "logs_url": "https://api.github.com/repos/bats-lang/quire/actions/runs/49104006810/logs",
+      "name": "relock",
+      "node_id": "WFR_kwLORcH2Mc8AAAALbtOumg",
+      "path": ".github/workflows/relock.yml",
+      "previous_attempt_url": null,
+      "referenced_workflows": [
+        {
+          "path": "bats-lang/repository-prototype/.github/workflows/relock-pins.yml@f357d1a8c4f36f43ca294bd010fb4c6fd9212b68",
+          "sha": "f357d1a8c4f36f43ca294bd010fb4c6fd9212b68"
+        }
+      ],
+      "rerun_url": "https://api.github.com/repos/bats-lang/quire/actions/runs/49104006810/rerun",
+      "run_attempt": 1,
+      "run_number": 93,
+      "run_started_at": "2026-12-13T11:29:13Z",
+      "status": "completed",
+      "updated_at": "2026-12-13T11:33:42Z",
+      "url": "https://api.github.com/repos/bats-lang/quire/actions/runs/49104006810",
+      "workflow_id": 373262032,
+      "workflow_url": "https://api.github.com/repos/bats-lang/quire/actions/workflows/373262032"
+    }
+  ]
+}

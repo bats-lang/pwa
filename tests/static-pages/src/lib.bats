@@ -12,7 +12,12 @@
    package, and a control makes `diff -r` fail on a tree that differs, so a comparison
    that sees nothing cannot pass. A case that needs a user who cannot write where root can
    (a read-only dist/pwa, a file with no permission) passes without its reason when the
-   user is privileged: the copy then succeeds, which the kernel does for root. *)
+   user is privileged: the copy then succeeds, which the kernel does for root.
+
+   The same step runs the test of the page watch and V8's wasm tiers (bats-lang/pwa#377):
+   the project tier/ (a Playwright config and spec, the dependency's own format) runs under
+   the built binary's `gen-pwa test` with the example's real Playwright and Chromium, and
+   each of its two tests writes the tiers it found to a file this test reads. *)
 
 #include "share/atspre_staload.hats"
 
@@ -79,7 +84,7 @@ in
       val () = $P.pipe_end_close(stdin_pipe)
       val () = $P.pipe_end_close(stdout_pipe)
       val () = $P.pipe_end_close(stderr_pipe)
-    in (case+ $P.child_wait(child) of | ~$R.ok(code) => code | ~$R.err(_) => ~1) end
+    in (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(code) => code | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1) end
   | ~$R.err(_) => ~1
 end
 
@@ -150,7 +155,7 @@ in
       val count = _drain(stderr_fd, acc, scratch, 0, 1024)
       val () = $A.free<byte>(scratch)
       val () = $R.discard<int><$F.io_error>($F.file_close(stderr_fd))
-      val code = (case+ $P.child_wait(child) of | ~$R.ok(c) => c | ~$R.err(_) => ~1): int
+      val code = (case+ $P.child_wait_outcome(child) of | ~$P.child_exited(c) => c | ~$P.child_signaled(_) => ~1 | ~$P.child_wait_failed(_) => ~1 | ~$P.child_wait_unexpected(_) => ~1): int
       val @(acc_frozen, acc_view) = $A.freeze<byte>(acc)
       val said = (_contains(acc_view, count, first) && _contains(acc_view, count, second)): bool
       val () = $A.drop<byte>(acc_frozen, acc_view)
@@ -286,6 +291,41 @@ fn _source {c:nat | c < 100} (name: string c, root: string 3): bool =
   && _make_binary(_path(name, "src/a/b/blob.bin"))
   && _make_text(_path(name, "src/a/run.sh"), 493, "#!/bin/sh\n")
   && _make_text(_path(name, "src/zero"), 420, "")
+
+(* ============================================================
+   The wasm tiers under the page watch (bats-lang/pwa#377)
+   ============================================================ *)
+
+(* Whether the file holds the literal in its first 4096 bytes *)
+fn _file_contains {m:nat} (path: $B.builder_v, literal: string m): bool =
+  case+ _open(path, $F.ReadOnly(), $F.OpenExisting(), 0) of
+  | ~$R.err(_) => false
+  | ~$R.ok(fd) => let
+      val buffer = $A.alloc<byte>(4096)
+      val held = (case+ $F.file_read(fd, buffer, 4096) of
+        | ~$R.err(_) => let val () = $A.free<byte>(buffer) in false end
+        | ~$R.ok(k) => let
+            val @(frozen, view) = $A.freeze<byte>(buffer)
+            val found = (if k > 0 then _contains(view, k, literal) else false): bool
+            val () = $A.drop<byte>(frozen, view)
+            val () = $A.free<byte>($A.thaw<byte>(frozen))
+          in found end): bool
+      val () = $R.discard<int><$F.io_error>($F.file_close(fd))
+    in held end
+
+(* The case: the example's dist/pwa, the project tier/, and the example's node_modules
+   (its Playwright and Chromium) linked in *)
+fn _tier_case (): bool =
+  _fresh("tier")
+  && _run("cp", _cons(_arg("-R"), _cons(_arg("--"), _cons(_arg("../../example/dist/pwa/."),
+       _cons(_arg_of(_path("tier", "dist/pwa")), _nil()))))) = 0
+  && _run("cp", _cons(_arg("-R"), _cons(_arg("--"), _cons(_arg("tier/."), _cons(_arg_of(_path("tier", "")), _nil()))))) = 0
+  && _link("tier", "../../../../../example/node_modules", "node_modules")
+
+(* gen-pwa test in the case, its output shown in the log: its exit status *)
+fn _tier_run (): int =
+  _run("env", _cons(_arg("-C"), _cons(_arg_of(_path("tier", "")), _cons(_arg("PWA_TEST_LOCK_DIR=locks"),
+    _cons(_arg(GENERATOR), _cons(_arg("test"), _cons(_arg("--evidence"), _cons(_arg("evidence"), _nil()))))))))
 
 (* ============================================================
    Tests (bats test)
@@ -428,5 +468,18 @@ fn test_too_deep (): bool = let
   val @(status, said) = _pages("deep", _cons(_arg("src"), _cons(_arg("home"), _nil())),
     "more than 64 levels of directories", "")
 in ready && made = 0 && status = 1 && said end
+
+(* a test tagged @serial (TIMED_TAG) runs the app's wasm with no function in V8's debug
+   tier, and an untagged test has the debugger on from its page's creation: each test of
+   the spec passed and wrote the tiers it found *)
+fn test_wasm_tiers_under_the_watch (): bool = let
+  val ready = _tier_case()
+  val status = _tier_run()
+in
+  ready && status = 0
+  && _file_contains(_path("tier", "tiers-serial.json"), "\"debug\":0,")
+  && _file_contains(_path("tier", "tiers-untagged.json"), "\"debug\":")
+  && ~_file_contains(_path("tier", "tiers-untagged.json"), "\"debug\":0,")
+end
 
 end
