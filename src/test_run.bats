@@ -1088,8 +1088,7 @@ in @(found, text) end
    eu-stack and pstack; timeout; root, or sudo without a password; a
    ptrace_scope of 0 without either; a kernel log that can be read. Each one
    missing is said on stderr with what to install, and nothing stops the run.
-   dmesg, and what sudo runs, end by SIGKILL after 5 s; id only prints its uid
-   and has no limit. *)
+   Each command run here ends by SIGKILL at its limit. *)
 
 datatype stack_tool = StackToolInstalled | NoStackTool
 
@@ -1245,10 +1244,15 @@ datatype command_end =
   | CommandSucceeded   (* it exited with status 0 *)
   | CommandFailed      (* any other end, its limit over, or it could not start *)
 
-(* The program (looked up on PATH) run with argv, with nothing to read and
-   nothing shown *)
-fn _end_of {pn:nat | pn < 524288} (program: string pn, argv: $L.listv($P.arg_entry)): command_end = let
-  val @(nul_x | x) = $P.path_of_string_proved(program)
+(* timeout -s KILL <seconds> <command>, the argv of it: a program cannot ignore
+   SIGKILL *)
+fn _limited {sn:nat} (seconds: string sn, command: $L.listv($P.arg_entry)): $L.listv($P.arg_entry) =
+  $L.list_vt_cons(_arg_s("timeout"), $L.list_vt_cons(_arg_s("-s"), $L.list_vt_cons(_arg_s("KILL"),
+    $L.list_vt_cons(_arg_s(seconds), command))))
+
+(* The argv of _limited run, with nothing to read and nothing shown *)
+fn _end_of (argv: $L.listv($P.arg_entry)): command_end = let
+  val @(nul_x | x) = $P.path_of_string_proved("timeout")
   val @(fz_x, bv_x) = $A.barr_freeze(x)
   val ended = (case+ $P.spawn_inherit_env_proved(nul_x | bv_x, argv, $P.dev_null(), $P.dev_null(), $P.dev_null()) of
     | ~$R.err(_) => CommandFailed()
@@ -1268,20 +1272,16 @@ fn _end_of {pn:nat | pn < 524288} (program: string pn, argv: $L.listv($P.arg_ent
   val () = $A.barr_free($A.barr_thaw(fz_x))
 in ended end
 
-(* timeout -s KILL 5 <program>, the argv of it: a program cannot ignore SIGKILL *)
-fn _limited {sn:nat} (program: string sn): $L.listv($P.arg_entry) =
-  $L.list_vt_cons(_arg_s("timeout"), $L.list_vt_cons(_arg_s("-s"), $L.list_vt_cons(_arg_s("KILL"),
-    $L.list_vt_cons(_arg_s("5"), $L.list_vt_cons(_arg_s(program), $L.list_vt_nil())))))
-
-(* sudo -n timeout -s KILL 5 <program>: it asks for no password, and fails where
-   one is needed. timeout is inside sudo because a user that is not root cannot
-   signal what sudo runs as root *)
+(* timeout -s KILL 10 sudo -n timeout -s KILL 5 <program>: the inner limit ends
+   the program, which a user that is not root cannot signal; the outer one ends
+   the wait for a sudo that does not return *)
 fn _by_sudo {sn:nat} (program: string sn): command_end =
-  _end_of("sudo", $L.list_vt_cons(_arg_s("sudo"), $L.list_vt_cons(_arg_s("-n"), _limited(program))))
+  _end_of(_limited("10", $L.list_vt_cons(_arg_s("sudo"), $L.list_vt_cons(_arg_s("-n"),
+    _limited("5", $L.list_vt_cons(_arg_s(program), $L.list_vt_nil()))))))
 
 fn _privilege (): privilege = let
   var user : $B.builder_v = $B.create()
-  val status = _first_line("id", $L.list_vt_cons(_arg_s("id"), $L.list_vt_cons(_arg_s("-u"), $L.list_vt_nil())), user)
+  val status = _first_line("timeout", _limited("5", $L.list_vt_cons(_arg_s("id"), $L.list_vt_cons(_arg_s("-u"), $L.list_vt_nil()))), user)
   val root = _builder_is(user, "0")
 in
   if status = 0 && root then RunsAsRoot()
@@ -1292,7 +1292,7 @@ end
 
 fn _kernel_log (): kernel_log =
   if ~_installed("dmesg") then NoDmesg()
-  else (case+ _end_of("timeout", _limited("dmesg")) of
+  else (case+ _end_of(_limited("5", $L.list_vt_cons(_arg_s("dmesg"), $L.list_vt_nil()))) of
     | CommandSucceeded() => KernelLogReadable()
     | CommandFailed() => (case+ _by_sudo("dmesg") of
       | CommandSucceeded() => KernelLogReadable()
