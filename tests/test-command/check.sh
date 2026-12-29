@@ -172,7 +172,7 @@ tools notexec id sudo dmesg gdb; chmod -x "$TMP/t-notexec/gdb"; mkdir "$TMP/t-no
                                        prereq notexec 'FAKE_ID=1000' 'none of gdb, eu-stack and pstack is installed'
 tools notimeout id sudo dmesg gdb; rm "$TMP/t-notimeout/timeout"
                                        prereq notimeout 'FAKE_ID=1000' 'timeout is not installed'
-tools nosudo id sudo dmesg gdb;        unprivileged nosudo 'FAKE_ID=1000'
+tools nosudo id dmesg gdb;             unprivileged nosudo 'FAKE_ID=1000'
 tools nodmesg id sudo gdb;             prereq nodmesg 'FAKE_ID=1000' 'dmesg is not installed'
 tools sudodmesg id sudo dmesg gdb;     prereq sudodmesg 'FAKE_ID=1000 FAKE_DMESG_EXIT=1'
 tools restricted id sudo dmesg gdb;    unprivileged restricted 'FAKE_ID=1000 FAKE_DMESG_EXIT=1' 'kernel log is not readable'
