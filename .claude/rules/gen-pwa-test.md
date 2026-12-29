@@ -110,13 +110,6 @@ does not reach root's process), so none waits for ever. gdb is bounded at 32 s, 
 tools at 10 s, the helpers at 5 s. A gdb killed in the middle of a call can leave a process
 stopped, so a gdb that did not end well is followed by SIGCONT.
 
-`gen-pwa test` prints the prerequisites before it runs (`PREREQUISITES`, one `sh` script like
-the browser check; each line starts `gen-pwa test: native stacks of a frozen renderer: not
-available:` and names the package): one of gdb, eu-stack or pstack; `timeout`; passwordless sudo
-unless root; `ptrace_scope` at 1 or more unless root or sudo; `dmesg` installed and readable
-(directly or by sudo). It never stops the run. `tests/test-command/check.sh` runs `gen-pwa
-test` with a PATH of stand-ins for each case (all present, each stack tool alone, none, no
-timeout, no sudo, ptrace_scope 1 with and without sudo, no dmesg, a restricted dmesg, root).
 `watch.test.mjs` (`node --test`) tests the parsers (`parseMaps`, `parseGdb`, `parseCgroup`,
 `cgroupEvidence`, `parseKernelLog`, `cpuOver`, `frozenOf`) on text, the hard limit with a
 command that never returns, and `stacksOf` and the whole capture on real processes: a SIGSTOPped

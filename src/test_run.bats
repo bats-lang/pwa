@@ -131,23 +131,27 @@ fun _fill {sn:nat}{l:agz}{i:nat | i <= sn} .<sn - i>.
     val () = $A.set<byte>(a, i, int2byte0(char2int0(string_get_at(s, i))))
   in _fill(a, s, n, i + 1) end
 
-(* The variable name's value appended to out: whether it is set and not
-   empty *)
-fn _env {sn:pos | sn < 1048576} (name: string sn, out: !$B.builder_v >> $B.builder_v): bool = let
+(* The variable name's value, cut at `most` bytes, appended to out: whether
+   it is set and not empty *)
+fn _env_most {sn:pos | sn < 1048576}{most:pos | most <= 1048576}
+  (name: string sn, most: int most, out: !$B.builder_v >> $B.builder_v): bool = let
   val n = g1u2i(string1_length(name))
   val a = $A.alloc<byte>(n)
   val () = _fill(a, name, n, 0)
   val @(fz_a, bv_a) = $A.freeze<byte>(a)
-  val buf = $A.alloc<byte>(4096)
-  val got = $E.get(bv_a, n, buf, 4096)
+  val buf = $A.alloc<byte>(most)
+  val got = $E.get(bv_a, n, buf, most)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
   val k = (case+ got of | ~$R.some(k) => k | ~$R.none() => 0): int
   val @(fz_b, bv_b) = $A.freeze<byte>(buf)
-  val () = _put_range(bv_b, 0, k, 4096, out)
+  val () = _put_range(bv_b, 0, k, most, out)
   val () = $A.drop<byte>(fz_b, bv_b)
   val () = $A.free<byte>($A.thaw<byte>(fz_b))
 in k > 0 end
+
+fn _env {sn:pos | sn < 1048576} (name: string sn, out: !$B.builder_v >> $B.builder_v): bool =
+  _env_most(name, 4096, out)
 
 (* The process's arguments, NUL-separated, into buf: their length *)
 fn _args {l:agz} (buf: !$A.arr(byte, l, 4096)): int =
@@ -195,15 +199,13 @@ fun _put_line {l:agz}{i:nat} .<max(4096 - i, 0)>.
     else let val () = _put(out, c) in _put_line(b, i + 1, k, out) end
   end
 
-(* sh -c script with args as $1, $2, ...: the first line of its stdout
-   appended to out, and its status (-1 when sh could not be run). What
-   it writes to stderr is shown. *)
-fn _sh {sn:nat}
-  (script: string sn, args: $L.listv($P.arg_entry), out: !$B.builder_v >> $B.builder_v): int = let
-  val @(nul_x | x) = $P.path_of_string_proved("sh")
+(* The program (looked up on PATH) run with argv: the first line of its
+   stdout appended to out, and its status (-1 when it could not be run).
+   What it writes to stderr is shown. *)
+fn _first_line {pn:nat | pn < 524288}
+  (program: string pn, argv: $L.listv($P.arg_entry), out: !$B.builder_v >> $B.builder_v): int = let
+  val @(nul_x | x) = $P.path_of_string_proved(program)
   val @(fz_x, bv_x) = $A.barr_freeze(x)
-  val argv = $L.list_vt_cons(_arg_s("sh"), $L.list_vt_cons(_arg_s("-c"),
-    $L.list_vt_cons(_arg_s(script), $L.list_vt_cons(_arg_s("sh"), args))))
   val buf = $A.alloc<byte>(4096)
   val rc = (case+ $P.spawn_inherit_env_proved(nul_x | bv_x, argv, $P.dev_null(), $P.pipe_new(), $P.inherit()) of
     | ~$R.ok(sp) => let
@@ -226,6 +228,12 @@ fn _sh {sn:nat}
   val () = $A.cborrow_drop(fz_x, bv_x)
   val () = $A.barr_free($A.barr_thaw(fz_x))
 in rc end
+
+(* sh -c script with args as $1, $2, ...: as _first_line *)
+fn _sh {sn:nat}
+  (script: string sn, args: $L.listv($P.arg_entry), out: !$B.builder_v >> $B.builder_v): int =
+  _first_line("sh", $L.list_vt_cons(_arg_s("sh"), $L.list_vt_cons(_arg_s("-c"),
+    $L.list_vt_cons(_arg_s(script), $L.list_vt_cons(_arg_s("sh"), args)))), out)
 
 (* The number b starts with, or ~1 when it starts with none *)
 fn _number_of (b: $B.builder_v): int = let
@@ -443,18 +451,6 @@ fn _browsers_dir (out: !$B.builder_v >> $B.builder_v): void = let
   val () = _put_range(bv_d, 0, dk, 524288, out)
   val () = $A.drop<byte>(fz_d, bv_d)
 in $A.free<byte>($A.thaw<byte>(fz_d)) end
-
-(* The prerequisites of the native stacks a frozen page gets (bats-lang/pwa#231):
-   each missing one is said on stderr with what to install, and nothing stops
-   the run. Every command here has a limit: timeout 5 around sudo, which may
-   wait for a password. *)
-#define PREREQUISITES "p() { echo \"gen-pwa test: native stacks of a frozen renderer: $1\" >&2; }; have() { command -v \"$1\" >/dev/null 2>&1; }; [ \"$(uname -s)\" = Linux ] || { p 'not available: this is not Linux (no /proc, no ptrace_scope)'; exit 0; }; have gdb || have eu-stack || have pstack || p 'not available: none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)'; have timeout || { p 'not available: timeout is not installed, and it bounds each command (apt install coreutils)'; exit 0; }; if [ \"$(id -u)\" != 0 ]; then timeout 5 sudo -n true >/dev/null 2>&1 || p 'not available: passwordless sudo (the kernel stacks, dmesg and attaching to a renderer need root; add a NOPASSWD sudoers rule for this user, apt install sudo)'; s=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null); [ \"${s:-0}\" -lt 1 ] || timeout 5 sudo -n true >/dev/null 2>&1 || p \"not available: ptrace_scope is $s, so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\"; fi; have dmesg || p 'not available: dmesg is not installed (apt install util-linux)'; dmesg >/dev/null 2>&1 || timeout 5 sudo -n dmesg >/dev/null 2>&1 || p 'not available: the kernel log is not readable (kernel.dmesg_restrict; passwordless sudo or root reads it)'; exit 0"
-
-(* The prerequisites of the native stacks, said on stderr (sh's stderr is shown) *)
-fn _prerequisites (): void = let
-  var ignored : $B.builder_v = $B.create()
-  val _ = _sh(PREREQUISITES, $L.list_vt_nil(), ignored)
-in $B.builder_free(ignored) end
 
 (* The Playwright to run appended to out: PWA_TEST_PLAYWRIGHT, else the
    project's own; whether it was named *)
@@ -1083,6 +1079,229 @@ fn _version_gate (): @(version_gate, $B.builder_v) = let
   val () = $A.drop<byte>(fz, bv)
   val () = $A.free<byte>($A.thaw<byte>(fz))
 in @(found, text) end
+
+(* ============================================================
+   2c. The prerequisites of the native stacks (bats-lang/pwa#231, keyword: native-stacks)
+   ============================================================ *)
+
+(* What the native stacks of a frozen page need of the machine: one of gdb,
+   eu-stack and pstack; timeout; root, or sudo without a password; a
+   ptrace_scope of 0 without either; a kernel log that can be read. Each one
+   missing is said on stderr with what to install, and nothing stops the run.
+   sudo and dmesg are run under timeout, so none waits for ever. *)
+
+datatype stack_tool = StackToolInstalled | NoStackTool
+
+datatype privilege =
+  | RunsAsRoot
+  | SudoWithoutPassword
+  | NoPrivilege
+
+datatype kernel_log =
+  | KernelLogReadable
+  | KernelLogRefused   (* dmesg failed, by itself and by sudo *)
+  | NoDmesg            (* dmesg is not installed *)
+
+(* The machine as the check found it; the int is ptrace_scope, below 0 when
+   the kernel has none *)
+datavtype machine =
+  | OtherSystem
+  | LinuxWithoutTimeout of (stack_tool)   (* nothing that needs a limit was run *)
+  | LinuxMachine of (stack_tool, privilege, int, kernel_log)
+
+#define NOT_AVAILABLE "gen-pwa test: native stacks of a frozen renderer: not available: "
+#define LACKS_LINUX "this is not Linux (no /proc, no ptrace_scope)\n"
+#define LACKS_STACK_TOOL "none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)\n"
+#define LACKS_TIMEOUT "timeout is not installed, and it bounds each command (apt install coreutils)\n"
+#define LACKS_SUDO "passwordless sudo (the kernel stacks, dmesg and attaching to a renderer need root; add a NOPASSWD sudoers rule for this user, apt install sudo)\n"
+#define LACKS_DMESG "dmesg is not installed (apt install util-linux)\n"
+#define LACKS_KERNEL_LOG "the kernel log is not readable (kernel.dmesg_restrict; passwordless sudo or root reads it)\n"
+
+fn _lacks {sn:nat} (out: !$B.builder_v >> $B.builder_v, what: string sn): void = let
+  val () = _bput(out, NOT_AVAILABLE)
+in _bput(out, what) end
+
+fn _lacks_stack_tool (out: !$B.builder_v >> $B.builder_v, tool: stack_tool): void =
+  case+ tool of
+  | StackToolInstalled() => ()
+  | NoStackTool() => _lacks(out, LACKS_STACK_TOOL)
+
+(* A line for each prerequisite the machine (consumed) lacks *)
+fn prerequisite_lines (found: machine): $B.builder_v = let
+  var out : $B.builder_v = $B.create()
+  val () = (case+ found of
+    | ~OtherSystem() => _lacks(out, LACKS_LINUX)
+    | ~LinuxWithoutTimeout(tool) => let
+        val () = _lacks_stack_tool(out, tool)
+      in _lacks(out, LACKS_TIMEOUT) end
+    | ~LinuxMachine(tool, privilege, scope, log) => let
+        val () = _lacks_stack_tool(out, tool)
+        val () = (case+ privilege of
+          | RunsAsRoot() => ()
+          | SudoWithoutPassword() => ()
+          | NoPrivilege() => let
+              val () = _lacks(out, LACKS_SUDO)
+            in
+              if scope > 0 then let
+                val () = _lacks(out, "ptrace_scope is ")
+                val () = _put_nat(out, scope)
+              in _bput(out, ", so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\n") end
+              else ()
+            end)
+      in
+        case+ log of
+        | KernelLogReadable() => ()
+        | KernelLogRefused() => _lacks(out, LACKS_KERNEL_LOG)
+        | NoDmesg() => _lacks(out, LACKS_DMESG)
+      end): void
+in out end
+
+(* Whether the path (a builder, consumed) is a file that can be executed, or a
+   link to one *)
+fn _executable_at (path: $B.builder_v): bool = let
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  val found = (case+ $F.file_info(path_borrow, 524288) of
+    | ~$F.FileInfoFailed(_) => false
+    | ~$F.FileInfo(kind, _, mode, _) => (case+ kind of
+      | $F.RegularFile() => $F.mode_is_executable(mode)
+      | $F.Symlink() => (case+ $F.file_mode(path_borrow, 524288) of
+        | ~$R.ok(target_mode) => $F.mode_is_executable(target_mode)
+        | ~$R.err(_) => false)
+      | $F.Directory() => false
+      | $F.OtherFile() => false)): bool
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in found end
+
+(* Where the directory of PATH that starts at i ends: its colon, or k *)
+fun _directory_end {l:agz}{i:nat} .<max(524288 - i, 0)>.
+  (b: !$A.borrow(byte, l, 524288), i: int i, k: int): int =
+  if i >= k then k
+  else if i >= 524288 then k
+  else if byte2int0($A.read<byte>(b, i)) = 58 then i
+  else _directory_end(b, i + 1, k)
+
+(* Whether a directory of b[i, k), PATH's value, has the tool; an empty one is
+   passed over, as the page watch's find does *)
+fun _tool_from {sn:nat}{l:agz}{i:nat} .<max(524288 - i, 0)>.
+  (name: string sn, b: !$A.borrow(byte, l, 524288), i: int i, k: int): bool =
+  if i >= k then false
+  else if i >= 524288 then false
+  else let
+    val stop = _directory_end(b, i, k)
+    var path : $B.builder_v = $B.create()
+    val () = _put_range(b, i, stop, 524288, path)
+    val () = _bput(path, "/")
+    val () = _bput(path, name)
+    val here = _executable_at(path)
+    val next = g1ofg0(stop + 1)
+  in
+    if here && stop > i then true
+    else if next <= i then false
+    else _tool_from(name, b, next, k)
+  end
+
+(* Whether the tool is on PATH; a PATH over 128 KiB is cut (Linux takes no
+   longer variable) *)
+fn _installed {sn:nat} (name: string sn): bool = let
+  var value : $B.builder_v = $B.create()
+  val _ = _env_most("PATH", 131072, value)
+  val @(array, size) = $B.to_arr(value)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val found = _tool_from(name, view, 0, size)
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in found end
+
+(* The first line of a file of /proc, whose size reads as 0: empty when it
+   cannot be read *)
+fn _proc_line {sn:nat} (name: string sn): $B.builder_v = let
+  var path : $B.builder_v = $B.create()
+  val () = _bput(path, name)
+  val () = _put(path, 0)
+  val @(path_array, _) = $B.to_arr(path)
+  val @(frozen_path, path_borrow) = $A.freeze<byte>(path_array)
+  var line : $B.builder_v = $B.create()
+  val () = (case+ $F.file_open(path_borrow, 524288, $F.ReadOnly(), $F.OpenExisting(), 0) of
+    | ~$R.err(_) => ()
+    | ~$R.ok(fd) => let
+        val buffer = $A.alloc<byte>(4096)
+        val count = (case+ $F.file_read(fd, buffer, 4096) of
+          | ~$R.ok(count) => count
+          | ~$R.err(_) => 0): int
+        val () = $R.discard<int><$F.io_error>($F.file_close(fd))
+        val @(frozen, view) = $A.freeze<byte>(buffer)
+        val () = _put_line(view, 0, count, line)
+        val () = $A.drop<byte>(frozen, view)
+      in $A.free<byte>($A.thaw<byte>(frozen)) end)
+  val () = $A.drop<byte>(frozen_path, path_borrow)
+  val () = $A.free<byte>($A.thaw<byte>(frozen_path))
+in line end
+
+datatype command_end =
+  | CommandSucceeded   (* it exited with status 0 *)
+  | CommandFailed      (* any other end, its 5 s over, or it could not start *)
+
+(* timeout 5 <command>, with nothing to read and nothing shown *)
+fn _within_5_seconds (command: $L.listv($P.arg_entry)): command_end = let
+  val @(nul_x | x) = $P.path_of_string_proved("timeout")
+  val @(fz_x, bv_x) = $A.barr_freeze(x)
+  val argv = $L.list_vt_cons(_arg_s("timeout"), $L.list_vt_cons(_arg_s("5"), command))
+  val ended = (case+ $P.spawn_inherit_env_proved(nul_x | bv_x, argv, $P.dev_null(), $P.dev_null(), $P.dev_null()) of
+    | ~$R.err(_) => CommandFailed()
+    | ~$R.ok(sp) => let
+        val+ ~$P.spawn_pipes_mk(child, sin_p, sout_p, serr_p) = sp
+        val () = $P.pipe_end_close(sin_p)
+        val () = $P.pipe_end_close(sout_p)
+        val () = $P.pipe_end_close(serr_p)
+      in
+        case+ $P.child_wait_outcome(child) of
+        | ~$P.child_exited(status) => if status = 0 then CommandSucceeded() else CommandFailed()
+        | ~$P.child_signaled(_) => CommandFailed()
+        | ~$P.child_wait_failed(_) => CommandFailed()
+        | ~$P.child_wait_unexpected(_) => CommandFailed()
+      end): command_end
+  val () = $A.cborrow_drop(fz_x, bv_x)
+  val () = $A.barr_free($A.barr_thaw(fz_x))
+in ended end
+
+(* sudo -n <program>: it asks for no password, and fails where one is needed *)
+fn _by_sudo {sn:nat} (program: string sn): command_end =
+  _within_5_seconds($L.list_vt_cons(_arg_s("sudo"), $L.list_vt_cons(_arg_s("-n"),
+    $L.list_vt_cons(_arg_s(program), $L.list_vt_nil()))))
+
+fn _privilege (): privilege = let
+  var user : $B.builder_v = $B.create()
+  val status = _first_line("id", $L.list_vt_cons(_arg_s("id"), $L.list_vt_cons(_arg_s("-u"), $L.list_vt_nil())), user)
+  val root = _builder_is(user, "0")
+in
+  if status = 0 && root then RunsAsRoot()
+  else (case+ _by_sudo("true") of
+    | CommandSucceeded() => SudoWithoutPassword()
+    | CommandFailed() => NoPrivilege())
+end
+
+fn _kernel_log (): kernel_log =
+  if ~_installed("dmesg") then NoDmesg()
+  else (case+ _within_5_seconds($L.list_vt_cons(_arg_s("dmesg"), $L.list_vt_nil())) of
+    | CommandSucceeded() => KernelLogReadable()
+    | CommandFailed() => (case+ _by_sudo("dmesg") of
+      | CommandSucceeded() => KernelLogReadable()
+      | CommandFailed() => KernelLogRefused()))
+
+fn _machine (): machine =
+  if ~_builder_is(_proc_line("/proc/sys/kernel/ostype"), "Linux") then OtherSystem()
+  else let
+    val tool = (if _installed("gdb") then StackToolInstalled()
+      else if _installed("eu-stack") then StackToolInstalled()
+      else if _installed("pstack") then StackToolInstalled()
+      else NoStackTool()): stack_tool
+  in
+    if ~_installed("timeout") then LinuxWithoutTimeout(tool)
+    else LinuxMachine(tool, _privilege(), _number_of(_proc_line("/proc/sys/kernel/yama/ptrace_scope")), _kernel_log())
+  end
 
 (* ============================================================
    3. The workers
@@ -1951,7 +2170,7 @@ in
       in _say_s("gen-pwa test: the project has no Playwright (node_modules/playwright-core): npm install\n") end)
   val status = (if ~ready then 1
     else let
-      val () = _prerequisites()
+      val () = _say(prerequisite_lines(_machine()))
       val workers = _workers(_slots())
     in
       if _user_chooses() then (if _said("tests as given", _run(AsGiven(), workers)) then 0 else 1)
@@ -2214,4 +2433,59 @@ fn test_lock_unsupported_refused (): bool = let
   val r = _lock_refused(s)
   val () = _unlock(s)
 in r end
+
+(* ---- the prerequisites of the native stacks (bats-lang/pwa#231): the lines of each machine;
+   the machine itself is read by check.sh's runs ---- *)
+
+(* The lines are, in order, those of the reasons that are not empty *)
+fn _lines_are {a,b,c:nat} (found: machine, first: string a, second: string b, third: string c): bool = let
+  fn put {sn:nat} (out: !$B.builder_v >> $B.builder_v, reason: string sn): void =
+    if string1_length(reason) > 0 then let
+      val () = _bput(out, "gen-pwa test: native stacks of a frozen renderer: not available: ")
+    in _bput(out, reason) end
+    else ()
+  var want : $B.builder_v = $B.create()
+  val () = put(want, first)
+  val () = put(want, second)
+  val () = put(want, third)
+  val @(array, size) = $B.to_arr(want)
+  val @(frozen, view) = $A.freeze<byte>(array)
+  val @(said_array, said_size) = $B.to_arr(prerequisite_lines(found))
+  val @(said_frozen, said_view) = $A.freeze<byte>(said_array)
+  fun same {l,m:agz}{i:nat} .<max(524288 - i, 0)>.
+    (one: !$A.borrow(byte, l, 524288), other: !$A.borrow(byte, m, 524288), i: int i, k: int): bool =
+    if i >= k then true
+    else if i >= 524288 then true
+    else if byte2int0($A.read<byte>(one, i)) <> byte2int0($A.read<byte>(other, i)) then false
+    else same(one, other, i + 1, k)
+  val equal = (size = said_size && same(view, said_view, 0, size)): bool
+  val () = $A.drop<byte>(said_frozen, said_view)
+  val () = $A.free<byte>($A.thaw<byte>(said_frozen))
+  val () = $A.drop<byte>(frozen, view)
+  val () = $A.free<byte>($A.thaw<byte>(frozen))
+in equal end
+
+#define SCOPE_1 "ptrace_scope is 1, so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\n"
+#define SCOPE_2 "ptrace_scope is 2, so gdb attaches only to its own children (run as root, or sysctl kernel.yama.ptrace_scope=0)\n"
+
+fn test_prerequisites_all_there (): bool =
+  _lines_are(LinuxMachine(StackToolInstalled(), SudoWithoutPassword(), 0, KernelLogReadable()), "", "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), RunsAsRoot(), 0, KernelLogReadable()), "", "", "")
+fn test_prerequisites_not_linux (): bool = _lines_are(OtherSystem(), LACKS_LINUX, "", "")
+fn test_prerequisites_no_stack_tool (): bool =
+  _lines_are(LinuxMachine(NoStackTool(), RunsAsRoot(), 0, KernelLogReadable()), LACKS_STACK_TOOL, "", "")
+fn test_prerequisites_no_timeout (): bool =
+  _lines_are(LinuxWithoutTimeout(StackToolInstalled()), LACKS_TIMEOUT, "", "")
+  && _lines_are(LinuxWithoutTimeout(NoStackTool()), LACKS_STACK_TOOL, LACKS_TIMEOUT, "")
+(* root and sudo attach whatever ptrace_scope is; a kernel with none (below 0) restricts nothing *)
+fn test_prerequisites_ptrace_scope (): bool =
+  _lines_are(LinuxMachine(StackToolInstalled(), RunsAsRoot(), 1, KernelLogReadable()), "", "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), SudoWithoutPassword(), 1, KernelLogReadable()), "", "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 1, KernelLogReadable()), LACKS_SUDO, SCOPE_1, "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 2, KernelLogReadable()), LACKS_SUDO, SCOPE_2, "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 0, KernelLogReadable()), LACKS_SUDO, "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), ~1, KernelLogReadable()), LACKS_SUDO, "", "")
+fn test_prerequisites_kernel_log (): bool =
+  _lines_are(LinuxMachine(StackToolInstalled(), RunsAsRoot(), 0, NoDmesg()), LACKS_DMESG, "", "")
+  && _lines_are(LinuxMachine(StackToolInstalled(), NoPrivilege(), 1, KernelLogRefused()), LACKS_SUDO, SCOPE_1, LACKS_KERNEL_LOG)
 end

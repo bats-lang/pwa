@@ -134,15 +134,15 @@ grep '^a command that never returns: ' "$TMP/watch.out" || { echo "FAIL: the har
 for p in $(ports "$TMP/a.log"); do closed "$p" || { echo "FAIL: port $p still served after the run"; exit 1; }; done
 
 # pwa#231: the native stacks of a frozen page need tools of the machine, and each missing one is said with what to install while
-# the run goes on. PATH holds stand-ins (id, cat, sudo, dmesg and the stack tools) beside the real sh, node, sleep, uname, mkdir and
-# timeout, so each case is a machine of its own: the run still passes, and the lines are exactly those the case names
+# the run goes on. PATH holds stand-ins (id, sudo, dmesg and the stack tools) beside links to the real sh, node, sleep, timeout and
+# mkdir, so each case is a machine of its own: the run still passes, and the lines are exactly those the case names. ptrace_scope
+# is read from the kernel, so its line is expected by this machine's own; every other scope is a bats test of src/test_run.bats
 tools() { # <case> <names>: the directory PATH is set to
   d=$TMP/t-$1; shift; mkdir -p "$d"
-  for n in sh node sleep uname timeout mkdir; do ln -sf "$(command -v $n)" "$d/$n"; done
+  for n in sh node sleep timeout mkdir; do ln -sf "$(command -v $n)" "$d/$n"; done
   for n in "$@"; do
     case $n in
       id) printf '#!/bin/sh\necho "${FAKE_ID:-1000}"\n' > "$d/id" ;;
-      cat) printf '#!/bin/sh\n[ -z "$FAKE_SCOPE" ] || echo "$FAKE_SCOPE"\n' > "$d/cat" ;;
       sudo) printf '#!/bin/sh\nexit "${FAKE_SUDO_EXIT:-0}"\n' > "$d/sudo" ;;
       dmesg) printf '#!/bin/sh\nexit "${FAKE_DMESG_EXIT:-0}"\n' > "$d/dmesg" ;;
       *) printf '#!/bin/sh\nexit 0\n' > "$d/$n" ;;
@@ -158,18 +158,25 @@ prereq() { # <case> <FAKE_ variables> <patterns...>: the run passes, and says th
   for pat in "$@"; do printf '%s\n' "$lines" | grep -q -- "$pat" || { echo "FAIL: case $c lacks '$pat': $lines"; exit 1; }; done
   echo "prerequisites, $c: ${lines:-nothing said}"
 }
-tools all id cat sudo dmesg gdb;           prereq all 'FAKE_SCOPE=0'
-tools eu id cat sudo dmesg eu-stack;       prereq eu 'FAKE_SCOPE=0'
-tools pstack id cat sudo dmesg pstack;     prereq pstack 'FAKE_SCOPE=0'
-tools nostacks id cat sudo dmesg;          prereq nostacks 'FAKE_SCOPE=0' 'none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)'
-tools notimeout id cat sudo dmesg gdb; rm "$TMP/t-notimeout/timeout"
-                                           prereq notimeout 'FAKE_SCOPE=0' 'timeout is not installed'
-tools nosudo id cat sudo dmesg gdb;        prereq nosudo 'FAKE_SCOPE=0 FAKE_SUDO_EXIT=1' 'passwordless sudo'
-tools yama id cat sudo dmesg gdb;          prereq yama 'FAKE_SCOPE=1 FAKE_SUDO_EXIT=1' 'passwordless sudo' 'ptrace_scope is 1'
-tools yamasudo id cat sudo dmesg gdb;      prereq yamasudo 'FAKE_SCOPE=1'
-tools nodmesg id cat sudo gdb;             prereq nodmesg 'FAKE_SCOPE=0' 'dmesg is not installed'
-tools restricted id cat sudo dmesg gdb;    prereq restricted 'FAKE_SCOPE=0 FAKE_SUDO_EXIT=1 FAKE_DMESG_EXIT=1' 'passwordless sudo' 'kernel log is not readable'
-tools root id cat sudo dmesg gdb;          prereq root 'FAKE_ID=0 FAKE_SCOPE=1 FAKE_SUDO_EXIT=1'
+scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 0)
+unprivileged() { # <case> <FAKE_ variables> <patterns...>: a user with neither root nor sudo
+  c=$1; vars=$2; shift 2
+  [ "$scope" -lt 1 ] || set -- "ptrace_scope is $scope" "$@"
+  prereq "$c" "$vars FAKE_SUDO_EXIT=1" 'passwordless sudo' "$@"
+}
+tools all id sudo dmesg gdb;           prereq all 'FAKE_ID=1000'
+tools eu id sudo dmesg eu-stack;       prereq eu 'FAKE_ID=1000'
+tools pstack id sudo dmesg pstack;     prereq pstack 'FAKE_ID=1000'
+tools nostacks id sudo dmesg;          prereq nostacks 'FAKE_ID=1000' 'none of gdb, eu-stack and pstack is installed (apt install gdb elfutils)'
+tools notexec id sudo dmesg gdb; chmod -x "$TMP/t-notexec/gdb"; mkdir "$TMP/t-notexec/pstack"; ln -s "$TMP/none" "$TMP/t-notexec/eu-stack"
+                                       prereq notexec 'FAKE_ID=1000' 'none of gdb, eu-stack and pstack is installed'
+tools notimeout id sudo dmesg gdb; rm "$TMP/t-notimeout/timeout"
+                                       prereq notimeout 'FAKE_ID=1000' 'timeout is not installed'
+tools nosudo id sudo dmesg gdb;        unprivileged nosudo 'FAKE_ID=1000'
+tools nodmesg id sudo gdb;             prereq nodmesg 'FAKE_ID=1000' 'dmesg is not installed'
+tools sudodmesg id sudo dmesg gdb;     prereq sudodmesg 'FAKE_ID=1000 FAKE_DMESG_EXIT=1'
+tools restricted id sudo dmesg gdb;    unprivileged restricted 'FAKE_ID=1000 FAKE_DMESG_EXIT=1' 'kernel log is not readable'
+tools root id sudo dmesg gdb;          prereq root 'FAKE_ID=0 FAKE_SUDO_EXIT=1'
 
 # a caller's --workers: one run, as given
 run "$TMP/w.log" -- --workers=3 > "$TMP/w.out" 2>&1 || { echo "FAIL: a run with --workers"; cat "$TMP/w.out"; exit 1; }
