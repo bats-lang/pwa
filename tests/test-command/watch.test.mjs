@@ -630,3 +630,24 @@ test('a capture after a pause was withdrawn whose Debugger.enable is not answere
   assert.equal(r.read(r.files[1]).pause, 'not available: the debugger was off (an earlier capture withdrew its pause) and Debugger.enable was not answered within 2000 ms');
   r.done();
 });
+
+// pwa#422 (quire#1629): gdb's calls into a stopped process cannot run, and a call it abandons left the process inside it: after SIGCONT it ran on from
+// a frame no code made and died ("Target crashed" for a renderer). A stopped process whose stacks and core were asked for runs again after SIGCONT.
+test('a stopped process whose stacks and core were asked for runs on after SIGCONT', { timeout: 240000 }, async (t) => {
+  const frozen = await started('setInterval(() => require("fs").writeSync(1, "tick\\n"), 50)');
+  const root = mkdtempSync(join(tmpdir(), 'pwa-core-'));
+  try {
+    frozen.kill('SIGSTOP');
+    await kernelSays(t, frozen, 'stopped', stopped);
+    const found = await watch.stacksOf(frozen.pid, join(root, 'stopped.core'), true);
+    assert.equal(found.pid, frozen.pid);
+    framesRead(found.gdb);
+    const ticked = new Promise((resolve, reject) => {
+      frozen.stdout.once('data', () => resolve('tick'));
+      frozen.once('exit', (code, signal) => reject(new Error(`the process ended after SIGCONT: ${code ?? signal}`)));
+    });
+    frozen.kill('SIGCONT');
+    assert.equal(await ticked, 'tick');
+    console.log(`stopped process ${frozen.pid}: gdb ${found.gdb.ok ? 'gave stacks' : 'gave none'}, runs on after SIGCONT`);
+  } finally { frozen.kill('SIGKILL'); rmSync(root, { recursive: true, force: true }); }
+});
