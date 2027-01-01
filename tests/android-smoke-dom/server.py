@@ -125,6 +125,15 @@ class Handler(socketserver.StreamRequestHandler):
             answer = json.dumps(dict(OUTCOMES[mode], id=call['id'])).encode()
             self.wfile.write(frame(1, True, answer))
             return
+        if "getEntriesByType('resource')" in expression:
+            # the state of a page that never was ready (pwa#425), with the font scale
+            # it is asked at; the expression must be one a worker can run too
+            assert 'self.document' in expression and '@TEXT@' not in expression, expression
+            state = json.dumps({'scale': current_scale(), 'path': path, 'readyState': 'complete',
+                                'resources': ['https://localhost/bridge.js']})
+            value = {'result': {'type': 'string', 'value': state}}
+            self.wfile.write(frame(1, True, json.dumps({'id': call['id'], 'result': value}).encode()))
+            return
         if mode == 'silent-probe' and expression != 'document.documentElement.outerHTML' and not asks_shown:
             return
         if asks_shown:

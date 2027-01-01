@@ -47,6 +47,11 @@
 #      stand-in answers nothing for three polls, then the line) until the line of user 0 is
 #      there and only then installs; a line of another user (user 10) or none ends the script
 #      with its own message and no install, no launch.
+#  13. (pwa#425) a page that never was ready at scale 1.0: before the next scale recreates the
+#      activity the script prints the page's state (asked at 1.0), the DevTools target list with
+#      the service worker, the WebView's processes and the activity's state and lifecycle lines,
+#      and leaves no forward; the state's expression gives the resources a page has loaded and
+#      runs in a worker, where there is no document; a page that gets ready prints none of it.
 # usage: tests/android-smoke-dom/check.sh <smoke-test.sh>
 set -eu
 # the wait of shown(), two minutes in a run, seconds here
@@ -90,6 +95,8 @@ case "$*" in
   "shell cat /proc/net/unix") cat "$STUB_UNIX" ;;
   "forward tcp:0 localabstract:"*) echo "$(cat "$STUB_PORTFILE")" ;;
   "exec-out screencap -p") printf 'PNG' ;;
+  "shell ps -A -o "*) printf 'PID PPID S NAME\n937 327 S webview_zygote\n331 1 S allocator\n' ;;
+  "shell dumpsys activity -p "*" activities") printf 'topResumedActivity=ActivityRecord{1}\n  state=RESUMED\n  labelRes=1\n' ;;
   "logcat -d -s BatsFiles:I") echo "I BatsFiles: volume key: the page" ;;
   "logcat -d") echo "I something: logcat"; if [ -n "${STUB_LOGCAT:-}" ]; then cat "$STUB_LOGCAT"; fi ;;
 esac
@@ -516,5 +523,51 @@ for never in "STUB_EVENT_USER=10 STUB_EVENT_POLLS=0" "STUB_EVENT_POLLS=1000000";
   echo "case 12: $never: status $status, $(grep -c "$EVENT_POLL" "$TMP/never.log") polls, nothing installed"
 done
 echo "case 12: the event after three empty answers: $(grep -c "$EVENT_POLL" "$TMP/completed.log") polls, then the install and the launch"
+fi
+if want stalled; then
+# 13. (pwa#425) the state of a page that never was ready, while it is still there
+printf 'D Capacitor: App started\nD Capacitor: Handling local request: https://localhost/app.wasm\nV Capacitor: callback: 1\n' > "$TMP/stalled.logcat"
+sprobe stalled smoke-ready.js "@1.0
+no page
+@2.0
+true"
+STUB_LOGCAT="$TMP/stalled.logcat" run stalled ok screen-with-text.xml unix-with-socket "BATS PWA" stalled
+[ "$(cat "$TMP/stalled.status")" = 1 ] || fail "the script passed with a page that is not ready at 1.0" "$TMP/stalled.out"
+for line in '{"scale": 1.0, "path": "/devtools/page/1", "readyState": "complete", "resources": ["https://localhost/bridge.js"]}' \
+  '<!-- page: page https://localhost/ -->' '937 327 S webview_zygote' 'topResumedActivity=ActivityRecord{1}' '  state=RESUMED' \
+  'D Capacitor: App started' 'D Capacitor: Handling local request: https://localhost/app.wasm'; do
+  grep -qxF -e "$line" "$TMP/stalled.out" || fail "not printed of the page that never was ready: $line" "$TMP/stalled.out"
+done
+grep -qF '"type": "service_worker", "url": "https://localhost/service-worker.js"' "$TMP/stalled.out" || fail "the DevTools target list is not printed" "$TMP/stalled.out"
+if grep -qxE '331 1 S allocator|  labelRes=1|V Capacitor: callback: 1' "$TMP/stalled.out"; then fail "lines of no use are printed" "$TMP/stalled.out"; fi
+if grep -q 'Stalled: font scale 2.0' "$TMP/stalled.out"; then fail "a page that is ready is called stalled" "$TMP/stalled.out"; fi
+# the activity is asked for before the scale that recreates it is set
+[ "$(grep -n '^adb shell dumpsys activity' "$TMP/stalled.log" | tail -1 | cut -d: -f1)" -lt \
+  "$(grep -n '^adb shell settings put system font_scale 2.0' "$TMP/stalled.log" | tail -1 | cut -d: -f1)" ] ||
+  fail "the state is asked for after the next font scale" "$TMP/stalled.log"
+[ "$(grep -c '^adb forward tcp:0' "$TMP/stalled.log")" = "$(grep -c '^adb forward --remove' "$TMP/stalled.log")" ] ||
+  fail "a forward was left" "$TMP/stalled.log"
+# the expression itself, in a page and in a worker (node: the runner has it)
+sed -n "/^STATE=/,/^JS$/p" "$SCRIPT" | sed '1d;$d' > "$TMP/state.js"
+cat > "$TMP/state-check.js" <<'NODE'
+const vm = require('vm'), source = require('fs').readFileSync(process.argv[2], 'utf8');
+const wasm = { name: 'https://localhost/app.wasm', startTime: 1.2, workerStart: 2, responseEnd: 9, decodedBodySize: 7, responseStatus: 200 };
+const ask = (scope) => {
+  const context = vm.createContext({ location: { href: 'https://localhost/' }, performance: { now: () => 10, getEntriesByType: (type) => (type === 'resource' ? [wasm] : []) }, ...scope });
+  context.self = context;
+  return JSON.parse(vm.runInContext(source, context));
+};
+const page = ask({ navigator: { serviceWorker: { controller: { state: 'activated' } } },
+  document: { readyState: 'complete', visibilityState: 'visible', body: { innerText: 'Quire' } } });
+const worker = ask({ navigator: {} });
+const loaded = 'https://localhost/app.wasm start 1 worker 2 end 9 bytes 7 status 200';
+if (page.controller !== 'activated' || page.text !== 'Quire' || page.resources[0] !== loaded || worker.resources[0] !== loaded) {
+  console.log(JSON.stringify([page, worker]));
+  process.exit(1);
+}
+NODE
+node "$TMP/state-check.js" "$TMP/state.js" || fail "the state's expression does not run in a page and in a worker" "$TMP/state.js"
+echo "case 13, a page that never was ready at 1.0:"
+sed -n '/^Ready:/,/Handling local request/p' "$TMP/stalled.out"
 fi
 if [ -z "${SMOKE_CASE:-}" ]; then echo "OK: the page's DOM is kept when the text never shows, and the font scale reaches the page"; else echo "OK: case $SMOKE_CASE"; fi
