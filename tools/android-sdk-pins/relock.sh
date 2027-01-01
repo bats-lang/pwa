@@ -6,7 +6,8 @@
 # text match below only lists the <url> lines of one package's <remotePackage> blocks, the
 # tool reads the feeds. Detail: .claude/rules/android-relock.md
 #
-# usage: relock.sh <pins-directory>     (run in the repository's root by relock-pins.yml)
+# usage: relock.sh <pins-directory> [<src/gradle_wrapper.bats>]   (run in the repository's root by relock-pins.yml;
+#        the second argument is the Gradle pin's source, moved by `android-sdk-pins gradle-relock`, pwa#351)
 # environment: REPIN_RECORDS      the file the tool's move records are appended to (required)
 #              BATS_REPOSITORY    the package repository the tool is built against
 #              ANDROID_SDK_PINS_BIN       a built tool: nothing is built (a test's)
@@ -72,3 +73,4 @@ while read -r name url rest; do
 done < "$pins/pins.txt"
 
 (cd "$pins" && "$tool" repin "$work/feeds") >> "$REPIN_RECORDS"
+if [ -n "${2:-}" ]; then "$tool" gradle-relock "$2" "$work" >> "$REPIN_RECORDS"; fi
