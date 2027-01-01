@@ -909,7 +909,6 @@ jobs:
             smoke/select-point-*.txt
             smoke/tap-points-*.txt
             smoke/tap-result-*.txt
-            smoke/stalled-*.txt
           if-no-files-found: ignore
 
       # Only once the test passed: a failed test keeps the APK (for a
