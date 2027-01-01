@@ -1616,8 +1616,8 @@ fn _smoke_probes_scaled_printed {n:nat | n + 4600 <= $B.BUILDER_CAP}
 in _smoke_probes_scaled_after(b) end
 
 (* what the newest form prints of a page that never was ready (android-smoke, pwa#425) *)
-fn _smoke_stalled {n:nat | n + 5100 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 5100] $B.builder(m)): void = let
+fn _smoke_stalled {n:nat | n + 5225 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 5225] $B.builder(m)): void = let
   val () = $B.bput(b, "# What a page that never was ready is doing, printed while it is still there: the next\n")
   val () = $B.bput(b, "# font scale recreates the activity (android-smoke, pwa#425). A resource is listed once its\n")
   val () = $B.bput(b, "# body has come; the marks are bridge's loader's. Times are the device's clock, as logcat's\n")
@@ -1627,10 +1627,11 @@ fn _smoke_stalled {n:nat | n + 5100 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "  var clock = function (t) { return new Date(performance.timeOrigin + t).toISOString().slice(11, 23); };\n")
   val () = $B.bput(b, "  var resources = performance.getEntriesByType('resource');\n")
   val () = $B.bput(b, "  var marks = performance.getEntriesByType('mark').filter(function (m) { return m.name.indexOf('bats-') === 0; });\n")
-  val () = $B.bput(b, "  var marked = function (name) { return marks.some(function (m) { return m.name === name; }); };\n")
+  val () = $B.bput(b, "  var marked = function (name) { return marks.filter(function (m) { return m.name === name; }).pop(); };\n")
   val () = $B.bput(b, "  var wasm = resources.filter(function (r) { return /\\.wasm$/.test(r.name); }).pop();\n")
   val () = $B.bput(b, "  var stage = !page ? (wasm ? 'its last wasm body came at ' + clock(wasm.responseEnd) : 'no wasm body came')\n")
   val () = $B.bput(b, "    : marked('bats-app-started') ? 'started, its first step waits'\n")
+  val () = $B.bput(b, "    : marked('bats-load-failed') ? 'its load failed: ' + marked('bats-load-failed').detail\n")
   val () = $B.bput(b, "    : marked('bats-wasm-instantiated') ? 'instantiated, its start did not return'\n")
   val () = $B.bput(b, "    : !wasm && !marked('bats-wasm-fetched') ? 'the wasm body never came'\n")
   val () = $B.bput(b, "    : marked('bats-wasm-fetched') ? 'the wasm body came, its instantiation did not finish'\n")
@@ -1639,7 +1640,7 @@ fn _smoke_stalled {n:nat | n + 5100 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "    readyState: page && page.readyState, visibility: page && page.visibilityState,\n")
   val () = $B.bput(b, "    text: page && page.body && page.body.innerText.slice(0, 200),\n")
   val () = $B.bput(b, "    controller: workers && workers.controller && workers.controller.state,\n")
-  val () = $B.bput(b, "    marks: marks.map(function (m) { return m.name + ' ' + clock(m.startTime); }),\n")
+  val () = $B.bput(b, "    marks: marks.map(function (m) { return [m.name, clock(m.startTime)].concat(m.detail || []).join(' '); }),\n")
   val () = $B.bput(b, "    resources: resources.map(function (r) {\n")
   val () = $B.bput(b, "      return [r.name, 'start', clock(r.startTime), 'worker', Math.round(r.workerStart),\n")
   val () = $B.bput(b, "        'end', clock(r.responseEnd), 'bytes', r.decodedBodySize, 'status', r.responseStatus].join(' ');\n")
@@ -1697,8 +1698,8 @@ fn _smoke_stalled {n:nat | n + 5100 <= $B.BUILDER_CAP}
 in end
 
 (* _smoke_probes_scaled_printed that calls stalled() when smoke-ready.js gives up (android-smoke, pwa#425) *)
-fn _smoke_probes_scaled_stalled {n:nat | n + 9715 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 9715] $B.builder(m)): void = let
+fn _smoke_probes_scaled_stalled {n:nat | n + 9840 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 9840] $B.builder(m)): void = let
   val () = _smoke_stalled(b)
   val () = _smoke_probes_scaled_ready(b)
   val () = $B.bput(b, "  stalled \"$1\"\n")

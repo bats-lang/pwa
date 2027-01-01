@@ -548,9 +548,9 @@ true"
   [ "$(cat "$TMP/$1.status")" = 1 ] || fail "the script passed with a page that is not ready at 1.0 ($1)" "$TMP/$1.out"
   echo "case 13, $1:"; sed -n '/^Ready:/,$p' "$TMP/$1.out"
 }
-# body <ms> / mark <name> <ms>: a wasm body that ended, a mark made, at that time of the target
+# body <ms> / mark <name> <ms> [<detail>]: a wasm body that ended, a mark made, at that time of the target
 body() { echo "{\"entryType\": \"resource\", \"name\": \"https://localhost/app.wasm\", \"startTime\": 100, \"workerStart\": 2, \"responseEnd\": $1, \"decodedBodySize\": 7, \"responseStatus\": 200}"; }
-mark() { echo "{\"entryType\": \"mark\", \"name\": \"$1\", \"startTime\": $2}"; }
+mark() { echo "{\"entryType\": \"mark\", \"name\": \"$1\", \"startTime\": $2, \"detail\": \"${3:-}\"}"; }
 # says <name> <text>...: the script printed each; stage <name> <stage>: the page's, and no other
 says() { n=$1; shift; for t in "$@"; do grep -qF -e "$t" "$TMP/$n.out" || fail "not printed ($n): $t" "$TMP/$n.out"; done; }
 stage() {
@@ -604,5 +604,19 @@ stage starting 'instantiated, its start did not return'
 says starting '{"stage":"no wasm body came","url":"https://localhost/service-worker.js"'
 stall unmarked "$(body 400)" "$(body 48300)"
 stage unmarked 'the wasm body came, no mark of bridge says whether it started'
+fi
+if want load-failed; then
+# a load cut short leaves no body: that is a failure with its error, not a body still awaited
+stall aborted "$(mark bats-load-failed 300 'AbortError: cut'), $(mark bats-load-failed 420 'AbortError: cut again')" "$(body 48300)"
+stage aborted 'its load failed: AbortError: cut again'
+says aborted 'bats-load-failed 01:46:08.300 AbortError: cut"' 'bats-load-failed 01:46:08.420 AbortError: cut again'
+# the same after the body came and after the instantiation
+stall damaged "$(body 400), $(mark bats-wasm-fetched 410), $(mark bats-load-failed 420 'CompileError: bad')" ""
+stage damaged 'its load failed: CompileError: bad'
+stall threw "$(body 400), $(mark bats-wasm-fetched 410), $(mark bats-wasm-instantiated 900), $(mark bats-load-failed 910 'RuntimeError: trap')" ""
+stage threw 'its load failed: RuntimeError: trap'
+# an app that started after a load that failed is past it
+stall retried "$(mark bats-load-failed 300 'AbortError: cut'), $(body 400), $(mark bats-wasm-fetched 410), $(mark bats-wasm-instantiated 900), $(mark bats-app-started 950)" ""
+stage retried 'started, its first step waits'
 fi
 if [ -z "${SMOKE_CASE:-}" ]; then echo "OK: the page's DOM is kept when the text never shows, and the font scale reaches the page"; else echo "OK: case $SMOKE_CASE"; fi
