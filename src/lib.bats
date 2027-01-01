@@ -218,9 +218,9 @@ staload GW = "./gradle_wrapper.sats"
 #pub fn build_smoke_test_script_scaled_probes_completed {ni:nat | ni < 256}{n:nat | n + 22485 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 22485] $B.builder(m), app_id: string ni): void
 
-(* the newest form: build_smoke_test_script_scaled_probes_completed that prints, when smoke-ready.js gives up and before the next font scale recreates the activity, the DevTools target list, the state of the page and of its service worker, the WebView's processes and the activity's lifecycle (android-smoke, pwa#425). Its text is longer, so its bound is 24660. *)
-#pub fn build_smoke_test_script_scaled_probes_stalled {ni:nat | ni < 256}{n:nat | n + 24660 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 24660] $B.builder(m), app_id: string ni): void
+(* the newest form: build_smoke_test_script_scaled_probes_completed that prints, when smoke-ready.js gives up and before the next font scale recreates the activity, the DevTools target list, the state of the page and of its service worker, the WebView's processes and the activity's lifecycle (android-smoke, pwa#425). Its text is longer, so its bound is 27600. *)
+#pub fn build_smoke_test_script_scaled_probes_stalled {ni:nat | ni < 256}{n:nat | n + 27600 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 27600] $B.builder(m), app_id: string ni): void
 
 (* Writes a Capacitor project in project_dir for the PWA in web_dir
    (relative to project_dir): capacitor.config.json, package.json,
@@ -1616,25 +1616,41 @@ fn _smoke_probes_scaled_printed {n:nat | n + 4600 <= $B.BUILDER_CAP}
 in _smoke_probes_scaled_after(b) end
 
 (* what the newest form prints of a page that never was ready (android-smoke, pwa#425) *)
-fn _smoke_stalled {n:nat | n + 2160 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 2160] $B.builder(m)): void = let
+fn _smoke_stalled {n:nat | n + 5100 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 5100] $B.builder(m)): void = let
   val () = $B.bput(b, "# What a page that never was ready is doing, printed while it is still there: the next\n")
   val () = $B.bput(b, "# font scale recreates the activity (android-smoke, pwa#425). A resource is listed once its\n")
-  val () = $B.bput(b, "# body has come: without app.wasm the page still waits for it, with it the app never started\n")
+  val () = $B.bput(b, "# body has come; the marks are bridge's loader's. Times are the device's clock, as logcat's\n")
   val () = $B.bput(b, "STATE=$(cat <<'JS'\n")
   val () = $B.bput(b, "(function () {\n")
   val () = $B.bput(b, "  var page = self.document, workers = self.navigator.serviceWorker;\n")
-  val () = $B.bput(b, "  return JSON.stringify({url: location.href, now: Math.round(performance.now()),\n")
+  val () = $B.bput(b, "  var clock = function (t) { return new Date(performance.timeOrigin + t).toISOString().slice(11, 23); };\n")
+  val () = $B.bput(b, "  var resources = performance.getEntriesByType('resource');\n")
+  val () = $B.bput(b, "  var marks = performance.getEntriesByType('mark').filter(function (m) { return m.name.indexOf('bats-') === 0; });\n")
+  val () = $B.bput(b, "  var marked = function (name) { return marks.some(function (m) { return m.name === name; }); };\n")
+  val () = $B.bput(b, "  var wasm = resources.filter(function (r) { return /\\.wasm$/.test(r.name); }).pop();\n")
+  val () = $B.bput(b, "  var stage = !page ? (wasm ? 'its last wasm body came at ' + clock(wasm.responseEnd) : 'no wasm body came')\n")
+  val () = $B.bput(b, "    : marked('bats-app-started') ? 'started, its first step waits'\n")
+  val () = $B.bput(b, "    : marked('bats-wasm-instantiated') ? 'instantiated, its start did not return'\n")
+  val () = $B.bput(b, "    : !wasm && !marked('bats-wasm-fetched') ? 'the wasm body never came'\n")
+  val () = $B.bput(b, "    : marked('bats-wasm-fetched') ? 'the wasm body came, its instantiation did not finish'\n")
+  val () = $B.bput(b, "    : 'the wasm body came, no mark of bridge says whether it started';\n")
+  val () = $B.bput(b, "  return JSON.stringify({stage: stage, url: location.href, opened: clock(0), now: clock(performance.now()),\n")
   val () = $B.bput(b, "    readyState: page && page.readyState, visibility: page && page.visibilityState,\n")
   val () = $B.bput(b, "    text: page && page.body && page.body.innerText.slice(0, 200),\n")
   val () = $B.bput(b, "    controller: workers && workers.controller && workers.controller.state,\n")
-  val () = $B.bput(b, "    resources: performance.getEntriesByType('resource').map(function (r) {\n")
-  val () = $B.bput(b, "      return [r.name, 'start', Math.round(r.startTime), 'worker', Math.round(r.workerStart),\n")
-  val () = $B.bput(b, "        'end', Math.round(r.responseEnd), 'bytes', r.decodedBodySize, 'status', r.responseStatus].join(' ');\n")
+  val () = $B.bput(b, "    marks: marks.map(function (m) { return m.name + ' ' + clock(m.startTime); }),\n")
+  val () = $B.bput(b, "    resources: resources.map(function (r) {\n")
+  val () = $B.bput(b, "      return [r.name, 'start', clock(r.startTime), 'worker', Math.round(r.workerStart),\n")
+  val () = $B.bput(b, "        'end', clock(r.responseEnd), 'bytes', r.decodedBodySize, 'status', r.responseStatus].join(' ');\n")
   val () = $B.bput(b, "    })});\n")
   val () = $B.bput(b, "})()\n")
   val () = $B.bput(b, "JS\n")
   val () = $B.bput(b, ")\n")
+  val () = $B.bput(b, "# The CPU ticks of each thread of the process $1, as /proc gives them\n")
+  val () = $B.bput(b, "ticks() {\n")
+  val () = $B.bput(b, "  adb shell \"cat /proc/$1/task/[0-9]*/stat\" 2>/dev/null | tr -d '\\r'\n")
+  val () = $B.bput(b, "}\n")
   val () = $B.bput(b, "stalled() {\n")
   val () = $B.bput(b, "  echo \"Stalled: font scale $1: the page's state\"\n")
   val () = $B.bput(b, "  devtools_eval \"$STATE\" \"$OUT/stalled-page-$1.txt\" plain\n")
@@ -1647,16 +1663,42 @@ fn _smoke_stalled {n:nat | n + 2160 <= $B.BUILDER_CAP}
   val () = $B.bput(b, "  devtools_eval \"$STATE\" \"$OUT/stalled-targets-$1.txt\"\n")
   val () = $B.bput(b, "  cat \"$OUT/stalled-targets-$1.txt\"\n")
   val () = $B.bput(b, "  echo \"Stalled: font scale $1: the app's and the WebView's processes\"\n")
-  val () = $B.bput(b, "  adb shell ps -A -o PID,PPID,S,WCHAN,TIME,RSS,NAME | grep -E \"PID|webview|$APP_ID\" || true\n")
-  val () = $B.bput(b, "  echo \"Stalled: font scale $1: the activity, then its last lifecycle and request lines\"\n")
+  val () = $B.bput(b, "  adb shell ps -A -o PID,PPID,S,WCHAN,TIME,RSS,NAME | grep -E \"PID|webview|$APP_ID\" > \"$OUT/stalled-processes-$1.txt\" || true\n")
+  val () = $B.bput(b, "  cat \"$OUT/stalled-processes-$1.txt\"\n")
+  val () = $B.bput(b, "  for renderer in $(awk '/sandboxed_process/ { print $1 }' \"$OUT/stalled-processes-$1.txt\"); do\n")
+  val () = $B.bput(b, "    echo \"Stalled: font scale $1: the threads of the renderer $renderer that ran in two seconds (one CPU is 200 ticks)\"\n")
+  val () = $B.bput(b, "    ticks \"$renderer\" > \"$OUT/stalled-ticks-before.txt\" || true\n")
+  val () = $B.bput(b, "    sleep 2\n")
+  val () = $B.bput(b, "    ticks \"$renderer\" > \"$OUT/stalled-ticks-after.txt\" || true\n")
+  val () = $B.bput(b, "    # a thread's name may hold spaces and parentheses, so the fields are read after the last one\n")
+  val () = $B.bput(b, "    awk '{ tid = $1; name = $0; sub(/^[0-9]+ /, \"\", name); sub(/\\) [A-Za-z] [-0-9 ]*$/, \")\", name)\n")
+  val () = $B.bput(b, "        rest = substr($0, length(tid \" \" name) + 2); split(rest, field, \" \"); now = field[12] + field[13] }\n")
+  val () = $B.bput(b, "      FILENAME == ARGV[1] { was[tid] = now; next }\n")
+  val () = $B.bput(b, "      (tid in was) && now > was[tid] { print now - was[tid], \"ticks: thread\", tid, field[1], name }' \\\n")
+  val () = $B.bput(b, "      \"$OUT/stalled-ticks-before.txt\" \"$OUT/stalled-ticks-after.txt\" | sort -rn > \"$OUT/stalled-threads-$1.txt\"\n")
+  val () = $B.bput(b, "    if [ -s \"$OUT/stalled-threads-$1.txt\" ]; then cat \"$OUT/stalled-threads-$1.txt\"; else echo \"no thread ran\"; fi\n")
+  val () = $B.bput(b, "    busy=$(awk '$1 >= 50 { print $4 }' \"$OUT/stalled-threads-$1.txt\" | tr '\\n' ' ')\n")
+  val () = $B.bput(b, "    if [ -n \"$busy\" ]; then\n")
+  val () = $B.bput(b, "      echo \"Stalled: font scale $1: the stacks of its busy threads\"\n")
+  val () = $B.bput(b, "      adb root >/dev/null 2>&1 || true\n")
+  val () = $B.bput(b, "      adb wait-for-device\n")
+  val () = $B.bput(b, "      adb shell debuggerd -b \"$renderer\" 2>&1 | awk -v busy=\" $busy\" '\n")
+  val () = $B.bput(b, "        /sysTid=/ { tid = $0; sub(/.*sysTid=/, \"\", tid); sub(/[^0-9].*/, \"\", tid); keep = index(busy, \" \" tid \" \") }\n")
+  val () = $B.bput(b, "        /^-----/ { keep = 0 }\n")
+  val () = $B.bput(b, "        keep' || true\n")
+  val () = $B.bput(b, "    fi\n")
+  val () = $B.bput(b, "  done\n")
+  val () = $B.bput(b, "  echo \"Stalled: font scale $1: the activity, then the first lifecycle, request and plugin lines of its page\"\n")
   val () = $B.bput(b, "  adb shell dumpsys activity -p \"$APP_ID\" activities | grep -E 'ResumedActivity|Hist|state=|isibleRequested' || true\n")
-  val () = $B.bput(b, "  adb logcat -d | grep -E ' (Capacitor: (App |Loading app|Handling local request)|BatsFiles:)' | tail -30 || true\n")
+  val () = $B.bput(b, "  adb logcat -d | awk '/ Capacitor: App destroyed/ { n = 0 }\n")
+  val () = $B.bput(b, "    / (Capacitor: (App |Loading app|Handling local request)|BatsFiles:|Capacitor\\/Plugin: To native)/ { line[n++] = $0 }\n")
+  val () = $B.bput(b, "    END { for (i = 0; i < n && i < 60; i++) print line[i] }' || true\n")
   val () = $B.bput(b, "}\n")
 in end
 
 (* _smoke_probes_scaled_printed that calls stalled() when smoke-ready.js gives up (android-smoke, pwa#425) *)
-fn _smoke_probes_scaled_stalled {n:nat | n + 6775 <= $B.BUILDER_CAP}
-  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 6775] $B.builder(m)): void = let
+fn _smoke_probes_scaled_stalled {n:nat | n + 9715 <= $B.BUILDER_CAP}
+  (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 9715] $B.builder(m)): void = let
   val () = _smoke_stalled(b)
   val () = _smoke_probes_scaled_ready(b)
   val () = $B.bput(b, "  stalled \"$1\"\n")
