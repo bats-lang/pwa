@@ -47,6 +47,13 @@
 #      stand-in answers nothing for three polls, then the line) until the line of user 0 is
 #      there and only then installs; a line of another user (user 10) or none ends the script
 #      with its own message and no install, no launch.
+#  13. (pwa#425) a page that never was ready at scale 1.0: before the next scale recreates the
+#      activity the script prints what tells three stalls apart. never-came: no wasm body in the
+#      page, and the worker's last one is of an earlier load (the asset server) or of this one (the
+#      worker kept it). not-instantiated: the body came, bridge's mark of the instance did not, and
+#      the renderer's busy threads are named with their stacks. first-step: bridge's mark says the
+#      app started, and the page's plugin calls are listed; with no mark of bridge the script says
+#      that it cannot tell. Each case prints none of the others' stage; a ready page prints none.
 # usage: tests/android-smoke-dom/check.sh <smoke-test.sh>
 set -eu
 # the wait of shown(), two minutes in a run, seconds here
@@ -90,6 +97,16 @@ case "$*" in
   "shell cat /proc/net/unix") cat "$STUB_UNIX" ;;
   "forward tcp:0 localabstract:"*) echo "$(cat "$STUB_PORTFILE")" ;;
   "exec-out screencap -p") printf 'PNG' ;;
+  "shell ps -A -o "*) printf 'PID PPID S NAME\n937 327 S webview_zygote\n2557 937 S com.android.webview:sandboxed_process0:x:0\n331 1 S allocator\n' ;;
+  "shell cat /proc/2557/task/"*)
+    # a compile thread that runs STUB_BUSY ticks between two reads, the main thread 3, one none
+    reads=$(cat "$STUB_LOG.reads" 2>/dev/null || echo 0); echo $((reads + 1)) > "$STUB_LOG.reads"
+    stat() { echo "$1 ($2) $3 937 937 0 0 -1 1077936448 9 0 0 0 $4 $5 0 0 20 0 30 0 77"; }
+    stat 2557 CrRendererMain S $((40 + reads * 3)) 7
+    stat 2570 'ThreadPool (1) x' R $((900 + reads * ${STUB_BUSY:-0})) 11
+    stat 2571 Compositor S 5 5 ;;
+  "shell debuggerd -b 2557") printf -- '----- pid 2557 -----\n"CrRendererMain" sysTid=2557\n  #00 pc 01 epoll_pwait\n\n"ThreadPool (1) x" sysTid=2570\n  #00 pc 02 wasm_compile\n\n----- end 2557 -----\n' ;;
+  "shell dumpsys activity -p "*" activities") printf 'topResumedActivity=ActivityRecord{1}\n  state=RESUMED\n  labelRes=1\n' ;;
   "logcat -d -s BatsFiles:I") echo "I BatsFiles: volume key: the page" ;;
   "logcat -d") echo "I something: logcat"; if [ -n "${STUB_LOGCAT:-}" ]; then cat "$STUB_LOGCAT"; fi ;;
 esac
@@ -516,5 +533,76 @@ for never in "STUB_EVENT_USER=10 STUB_EVENT_POLLS=0" "STUB_EVENT_POLLS=1000000";
   echo "case 12: $never: status $status, $(grep -c "$EVENT_POLL" "$TMP/never.log") polls, nothing installed"
 done
 echo "case 12: the event after three empty answers: $(grep -c "$EVENT_POLL" "$TMP/completed.log") polls, then the install and the launch"
+fi
+# stall <name> <page's entries> <worker's entries>: the page opened at 01:46:08.000 never is ready
+# at 1.0 and is at 2.0; its entries and its service worker's are resource timing and marks
+stall() {
+  page='"url": "https://localhost/", "opened": "2027-01-01T01:46:08Z", "document": {"readyState": "complete", "visibilityState": "visible", "body": {"innerText": "Quire"}}'
+  worker='"url": "https://localhost/service-worker.js", "opened": "2027-01-01T01:45:20Z"'
+  echo "{\"/devtools/page/1\": {$page, \"entries\": [$2]}, \"/devtools/page/2\": {$worker, \"entries\": [$3]}}" > "$TMP/$1.targets"
+  sprobe "$1" smoke-ready.js "@1.0
+no page
+@2.0
+true"
+  STUB_LOGCAT="$TMP/stalled.logcat" STUB_TARGETS="$TMP/$1.targets" run "$1" ok screen-with-text.xml unix-with-socket "BATS PWA" "$1"
+  [ "$(cat "$TMP/$1.status")" = 1 ] || fail "the script passed with a page that is not ready at 1.0 ($1)" "$TMP/$1.out"
+  echo "case 13, $1:"; sed -n '/^Ready:/,$p' "$TMP/$1.out"
+}
+# body <ms> / mark <name> <ms>: a wasm body that ended, a mark made, at that time of the target
+body() { echo "{\"entryType\": \"resource\", \"name\": \"https://localhost/app.wasm\", \"startTime\": 100, \"workerStart\": 2, \"responseEnd\": $1, \"decodedBodySize\": 7, \"responseStatus\": 200}"; }
+mark() { echo "{\"entryType\": \"mark\", \"name\": \"$1\", \"startTime\": $2}"; }
+# says <name> <text>...: the script printed each; stage <name> <stage>: the page's, and no other
+says() { n=$1; shift; for t in "$@"; do grep -qF -e "$t" "$TMP/$n.out" || fail "not printed ($n): $t" "$TMP/$n.out"; done; }
+stage() {
+  says "$1" "{\"stage\":\"$2\",\"url\":\"https://localhost/\",\"opened\":\"01:46:08.000\""
+  [ "$(grep -o '"stage":"[^"]*","url":"https://localhost/"' "$TMP/$1.out" | sort -u | wc -l)" = 1 ] || fail "more than one stage ($1)" "$TMP/$1.out"
+}
+cat > "$TMP/stalled.logcat" <<'LINES'
+D Capacitor: Handling local request: https://localhost/before.js
+D Capacitor: App destroyed
+D Capacitor: App started
+D Capacitor: Handling local request: https://localhost/app.wasm
+V Capacitor/Plugin: To native (Capacitor plugin): callbackId: 1, pluginId: Filesystem, methodName: readdir
+V Capacitor: callback: 1
+LINES
+if want never-came; then
+# the worker's last body is of the load before (01:45:30): the asset server never answered it
+stall unanswered "" "$(body 10000)"
+stage unanswered 'the wasm body never came'
+says unanswered '{"stage":"its last wasm body came at 01:45:30.000","url":"https://localhost/service-worker.js"' \
+  '<!-- page: service_worker https://localhost/service-worker.js -->' '"type": "service_worker"' \
+  '937 327 S webview_zygote' '3 ticks: thread 2557 S (CrRendererMain)' 'topResumedActivity=ActivityRecord{1}' '  state=RESUMED' \
+  'D Capacitor: App started' 'D Capacitor: Handling local request: https://localhost/app.wasm'
+if grep -qE '^331 1 S allocator|  labelRes=1|V Capacitor: callback: 1|before.js|thread 2571|busy threads|debuggerd' "$TMP/unanswered.out"; then fail "lines of no use are printed" "$TMP/unanswered.out"; fi
+if grep -q 'Stalled: font scale 2.0' "$TMP/unanswered.out"; then fail "a page that is ready is called stalled" "$TMP/unanswered.out"; fi
+# the activity is asked for before the scale that recreates it is set
+[ "$(grep -n '^adb shell dumpsys activity' "$TMP/unanswered.log" | tail -1 | cut -d: -f1)" -lt \
+  "$(grep -n '^adb shell settings put system font_scale 2.0' "$TMP/unanswered.log" | tail -1 | cut -d: -f1)" ] ||
+  fail "the state is asked for after the next font scale" "$TMP/unanswered.log"
+[ "$(grep -c '^adb forward tcp:0' "$TMP/unanswered.log")" = "$(grep -c '^adb forward --remove' "$TMP/unanswered.log")" ] ||
+  fail "a forward was left" "$TMP/unanswered.log"
+# the worker's body is of this load (01:46:08.500): the worker had it, the page did not get it
+stall withheld "" "$(body 48500)"
+stage withheld 'the wasm body never came'
+says withheld '{"stage":"its last wasm body came at 01:46:08.500"'
+fi
+if want not-instantiated; then
+STUB_BUSY=190 stall compiling "$(body 400), $(mark bats-wasm-fetched 410)" "$(body 48300)"
+stage compiling 'the wasm body came, its instantiation did not finish'
+says compiling 'bats-wasm-fetched 01:46:08.410' '190 ticks: thread 2570 R (ThreadPool (1) x)' \
+  "Stalled: font scale 1.0: the stacks of its busy threads" '#00 pc 02 wasm_compile'
+if grep -q 'epoll_pwait' "$TMP/compiling.out"; then fail "the stack of a thread that is not busy is printed" "$TMP/compiling.out"; fi
+fi
+if want first-step; then
+stall waiting "$(body 400), $(mark bats-wasm-fetched 410), $(mark bats-wasm-instantiated 900), $(mark bats-app-started 950)" "$(body 48300)"
+stage waiting 'started, its first step waits'
+says waiting 'bats-app-started 01:46:08.950' 'pluginId: Filesystem, methodName: readdir'
+if grep -q 'busy threads' "$TMP/waiting.out"; then fail "an idle renderer is called busy" "$TMP/waiting.out"; fi
+# the start that did not return, and a bridge with no marks, are said as such
+stall starting "$(body 400), $(mark bats-wasm-fetched 410), $(mark bats-wasm-instantiated 900)" ""
+stage starting 'instantiated, its start did not return'
+says starting '{"stage":"no wasm body came","url":"https://localhost/service-worker.js"'
+stall unmarked "$(body 400)" "$(body 48300)"
+stage unmarked 'the wasm body came, no mark of bridge says whether it started'
 fi
 if [ -z "${SMOKE_CASE:-}" ]; then echo "OK: the page's DOM is kept when the text never shows, and the font scale reaches the page"; else echo "OK: case $SMOKE_CASE"; fi

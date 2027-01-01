@@ -23,7 +23,7 @@
 # "@<scale>" (1.0, 2.0) starts the answer for that font scale, read from <scalefile>; a scale
 # with no section answers nothing. Each such answer's first line is appended to <calllog>
 # (scale, a space, the line), so a test counts the calls of a probe.
-import base64, hashlib, json, re, socketserver, struct, sys, threading
+import base64, hashlib, json, os, re, socketserver, struct, subprocess, sys, threading
 
 GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 FILLER = 'x' * 100000
@@ -32,6 +32,8 @@ mode = sys.argv[2]
 scale_file = sys.argv[3] if len(sys.argv) > 3 else None
 call_log = sys.argv[4] if len(sys.argv) > 4 else None
 WINDOW = 412
+# with STUB_TARGETS (pwa#425) the worker can be asked too, and both answer from that file
+TARGETS = os.environ.get('STUB_TARGETS')
 OUTCOMES = {
     'error': {'error': {'code': -32000, 'message': 'Cannot find context with specified id'}},
     'exception': {'result': {
@@ -94,11 +96,13 @@ class Handler(socketserver.StreamRequestHandler):
             name, value = line.split(':', 1)
             headers[name.lower()] = value.strip()
         if path == '/json':
+            socket_url = 'ws://127.0.0.1:%d/devtools/page/' % self.server.server_address[1]
+            worker = {'type': 'service_worker', 'url': 'https://localhost/service-worker.js'}
+            if TARGETS:
+                worker['webSocketDebuggerUrl'] = socket_url + '2'
             body = json.dumps([
-                {'type': 'page', 'url': 'https://localhost/',
-                 'webSocketDebuggerUrl':
-                     'ws://127.0.0.1:%d/devtools/page/1' % self.server.server_address[1]},
-                {'type': 'service_worker', 'url': 'https://localhost/service-worker.js'},
+                {'type': 'page', 'url': 'https://localhost/', 'webSocketDebuggerUrl': socket_url + '1'},
+                worker,
             ]).encode()
             self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
                              b'Content-Length: %d\r\n'
@@ -124,6 +128,16 @@ class Handler(socketserver.StreamRequestHandler):
         if mode in OUTCOMES:
             answer = json.dumps(dict(OUTCOMES[mode], id=call['id'])).encode()
             self.wfile.write(frame(1, True, answer))
+            return
+        if "getEntriesByType('resource')" in expression:
+            # the state of a page that never was ready (pwa#425): the script's own expression,
+            # run by node in the page or the worker that STUB_TARGETS describes
+            target = json.load(open(TARGETS))[path]
+            state = subprocess.run(['node', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'state.js')],
+                                   input=json.dumps({'source': expression, 'target': target}),
+                                   stdout=subprocess.PIPE, text=True, check=True).stdout
+            value = {'result': {'type': 'string', 'value': state}}
+            self.wfile.write(frame(1, True, json.dumps({'id': call['id'], 'result': value}).encode()))
             return
         if mode == 'silent-probe' and expression != 'document.documentElement.outerHTML' and not asks_shown:
             return

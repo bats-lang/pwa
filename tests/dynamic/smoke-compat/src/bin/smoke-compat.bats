@@ -14,7 +14,9 @@
    build_smoke_test_script_scaled_probes_named: its text still reads answer['result']['result']['value'].
    After a third line of '=' signs it prints build_smoke_test_script_scaled_probes_named (pwa#357,
    removed by the ticket filed with it), the form before the wait for the user-completed event in
-   build_smoke_test_script_scaled_probes_completed.
+   build_smoke_test_script_scaled_probes_completed. After a fourth line of '=' signs it prints
+   build_smoke_test_script_scaled_probes_completed (pwa#425, removed by the ticket filed with it), the
+   form before the state of a page that never was ready in build_smoke_test_script_scaled_probes_stalled.
    (The forms without the font scale step and with the dump-polling shown() were removed by pwa#189
    and pwa#203.) *)
 fun _print {l:agz}{cap:pos}{n:nat | n <= cap}{i:nat | i <= n} .<n - i>.
@@ -47,4 +49,10 @@ implement main0 () = let
   val @(a7, n7) = $B.into_arr(b7)
   val () = println! ("==========")
   val () = _print(a7, n7, 0)
-in $A.free<byte>(a7) end
+  val () = $A.free<byte>(a7)
+  var b8 = $B.create()
+  val () = $P.build_smoke_test_script_scaled_probes_completed(b8, "dev.bats.example")
+  val @(a8, n8) = $B.into_arr(b8)
+  val () = println! ("==========")
+  val () = _print(a8, n8, 0)
+in $A.free<byte>(a8) end
