@@ -213,7 +213,7 @@ staload GW = "./gradle_wrapper.sats"
 #pub fn build_smoke_test_script_scaled_probes_named {ni:nat | ni < 256}{n:nat | n + 21800 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 21800] $B.builder(m), app_id: string ni): void
 
-(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_stalled, which prints the state of a page that never was ready (pwa#425); this keeps its type and its text, removed by the ticket filed with pwa#425 *)
+(* deprecated (android-smoke): create_android_locked writes build_smoke_test_script_scaled_probes_stalled, which prints the state of a page that never was ready (pwa#425); this keeps its type and its text, removed by pwa#427 *)
 (* a form: build_smoke_test_script_scaled_probes_named with a wait, after the user's unlock, for system_server's user-completed event, which relaunches an app that is launched before it (android-smoke, pwa#357). Its text is longer, so its bound is 22485. *)
 #pub fn build_smoke_test_script_scaled_probes_completed {ni:nat | ni < 256}{n:nat | n + 22485 <= $B.BUILDER_CAP}
   (b: !$B.builder(n) >> [m:nat | n <= m; m <= n + 22485] $B.builder(m), app_id: string ni): void
